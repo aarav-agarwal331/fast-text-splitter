@@ -16,14 +16,30 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter as _LC
 
 from ._core import RecursiveSplitter
 
+# Characters that make a regex pattern mean something other than its literal text.
+_REGEX_META = frozenset(".^$*+?{}[]\\|()")
+
+
+def _is_plain(pattern: str) -> bool:
+    """True if ``pattern`` used as a regex matches exactly its own text.
+
+    ``from_language`` turns on ``is_separator_regex``, but most of its separators
+    (``"\\ndef "``, ``"\\nclass "``, ...) contain no regex syntax at all. For those,
+    regex and literal splitting give the same chunks, including the join string
+    LangChain uses when ``keep_separator=False``, so the C++ path is safe.
+    """
+    return not any(ch in _REGEX_META for ch in pattern)
+
 
 class RecursiveCharacterTextSplitter(_LC):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        # The C++ path only covers the default case: literal separators and len().
-        # Anything else (regex separators, token counting) falls back to LangChain.
+        # The C++ path covers literal separators and len(). Regex separators are
+        # fine too when none of them uses regex syntax (most of from_language).
+        # Anything else (real regexes, token counting) falls back to LangChain.
         self._fast = None
-        if not self._is_separator_regex and self._length_function is len:
+        literal = not self._is_separator_regex or all(map(_is_plain, self._separators))
+        if literal and self._length_function is len:
             self._fast = RecursiveSplitter(
                 chunk_size=self._chunk_size,
                 chunk_overlap=self._chunk_overlap,
