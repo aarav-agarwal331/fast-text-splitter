@@ -1,0 +1,77 @@
+# How fastsplit works
+
+This is the walkthrough to read before you present the project. Each section covers one design decision, why it was made, and what you'd say about it in two sentences.
+
+## 1. What the algorithm does
+
+LangChain's recursive splitter takes a list of separators, by default `["\n\n", "\n", " ", ""]`, and works like this:
+
+1. Find the first separator that actually appears in the text.
+2. Split the text on it.
+3. Walk the pieces. Small pieces (shorter than `chunk_size`) are saved up and later **merged** into chunks. A piece that is too big is split again **recursively** with the remaining, finer separators.
+4. Merging packs pieces into a chunk until the next one would overflow `chunk_size`. It then emits the chunk and drops pieces from the front until what's left fits within `chunk_overlap`. Those leftover pieces start the next chunk, and that's where the overlap comes from.
+
+So paragraphs are kept together when possible, then lines, then words, then characters as a last resort.
+
+Files: `cpp/splitter.cpp`, functions `split_recursive` (steps 1 to 3) and `merge` (step 4). They are line-for-line ports of `_split_text` and `_merge_splits` in `langchain_text_splitters`, so read the two side by side.
+
+## 2. Why "identical output" is the hard part
+
+Being fast is easy if you're allowed to be slightly different. A drop-in replacement isn't allowed that, because people's search indexes and tests depend on exact chunk boundaries. Three things had to match exactly:
+
+- **Length = Python's `len()`**, which counts *code points*, not bytes. In UTF-8, `é` is 2 bytes and `🙂` is 4, so counting bytes would shift every boundary on non-English text.
+- **`strip()`** has to treat exactly the same characters as whitespace as Python's `str.isspace()`. That includes things like U+3000 (the ideographic space) and U+00A0 (the non-breaking space). See `is_py_space`.
+- **Every edge case in the merge loop**, including the odd ones (next section).
+
+## 3. Testing: Hypothesis against the real thing
+
+`tests/test_parity.py` doesn't check hand-written expected outputs. It runs *both* splitters on random input and asserts they agree. The random text uses a deliberately small alphabet full of separators and odd whitespace, so collisions and edge cases come up constantly. When a test fails, Hypothesis shrinks the input to the smallest failing case.
+
+**Bug it found:** with `text=" "` and `chunk_size=1`, LangChain returns `[" "]`, a whitespace-only chunk. When the splitter runs out of separators, LangChain appends the oversized piece *without* calling `strip()`. The C++ version was stripping it. A hand-written test would never have tried that input. The fix is in `split_recursive`, with a comment.
+
+## 4. Version 1 was only 2x faster. Here's why, and the fix
+
+The first version converted each Python string to `std::u32string` (UTF-32), split it into lots of small `u32string` pieces, then converted the chunks back. It was correct, but only **2x** faster than LangChain. Profiling showed why:
+
+- the UTF-32 encode and decode alone took about 0.08 s of the 0.18 s total
+- every piece was a separate heap allocation
+
+LangChain is faster than you'd expect because `re.split` and `str.join` are already C code inside CPython. To win by a lot, the overhead had to go.
+
+**Fix A: zero-copy input (PEP 393).** CPython already stores every `str` as a flat array of fixed-width code points. The width is 1 byte if every character is ≤ U+00FF, 2 bytes if every character is ≤ U+FFFF, and 4 bytes otherwise. `PyUnicode_KIND` and `PyUnicode_DATA` give you that array directly. The core is a template, `Run<C>`, compiled three times for `char`, `char16_t` and `char32_t`, and it reads Python's buffer with no copy. Since each element is one code point, indices match `len()` automatically.
+
+**Fix B: spans instead of substrings.** Every piece the splitter creates is a contiguous range of the original text, even with `keep_separator` (the separator is attached to one side of the piece). So pieces are just `Span{begin, end}`: two integers and no allocation. A merged chunk is usually one bigger span. Only at the very end does each chunk become a Python `str`, via `PyUnicode_FromKindAndData` straight from the buffer slice.
+
+The one exception is `keep_separator=False` with repeated separators. There the joined chunk isn't a substring of the input, so it's built as a real string. `emit_joined` checks which case applies.
+
+Result: **4 to 12x on one core** (up to ~50x on 18 cores), with identical output.
+
+**Fix C: the merge window.** LangChain drops pieces from the front of the chunk with `current_doc = current_doc[1:]`, which copies the list each time. Here the current chunk is just two indices into the piece array, `start` and `end`, and dropping a piece is `++start`.
+
+## 5. Multi-core: releasing the GIL
+
+Python's Global Interpreter Lock lets only one thread run Python code at a time. The C++ core never touches Python objects, so the bindings release the GIL (`py::gil_scoped_release`) while it runs. That means:
+
+- `split_text` lets other Python threads keep working during a long split.
+- `split_texts` runs a pool of C++ threads over a list of documents. Each thread grabs the next document from a shared atomic counter, which balances better than fixed slices because documents vary a lot in length.
+
+Why this is safe: Python strings are immutable, and the list argument holds a reference to every string. So the raw buffers can't change or be freed while the threads read them. All Python objects are created after the GIL is re-acquired.
+
+## 6. Packaging: so `pip install` just works
+
+Most users can't compile C++. GitHub Actions uses `cibuildwheel` to build pre-compiled wheels for Linux (x86_64 and ARM), macOS (Intel and Apple Silicon) and Windows, for Python 3.9 to 3.13, and runs the full test suite against each wheel. The build uses `scikit-build-core` with CMake, and pybind11 for the bindings.
+
+**Portability bug avoided:** an early draft used `std::basic_string_view<uint8_t>`. That compiles with GCC but not with recent versions of Apple's libc++, which removed `char_traits` for non-character types. Switching to `char` / `char16_t` / `char32_t` fixed it. Note that `char` can be signed, so the code converts through `unsigned char` (see `cp()`).
+
+## 7. What's next (good issues to open yourself)
+
+- `from_tiktoken_encoder` support: token-length splitting is the other popular mode, and it currently falls back to LangChain.
+- A `MarkdownTextSplitter` / language-specific separator presets (these are plain separators, so they already work, but they aren't documented).
+- A SIMD search for the multi-character separators.
+
+## The 2-minute video
+
+- **0:00 to 0:15.** A RAG ingestion script on a big corpus with LangChain's splitter. Show `htop` with one core busy.
+- **0:15 to 0:45.** Explain PEP 393 and spans with a diagram of the string buffer and the index ranges. Say why v1 was only 2x faster.
+- **0:45 to 1:05.** A side-by-side race: one import line changed, `split_texts` lighting up all cores, then an `assert lc_chunks == fs_chunks` passing.
+- **1:05 to 1:20.** The Hypothesis bug: `" "` with `chunk_size=1`. Then the CI matrix building wheels for every OS.
