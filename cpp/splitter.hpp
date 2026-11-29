@@ -1,4 +1,4 @@
-// fastsplit core: a C++ port of LangChain's RecursiveCharacterTextSplitter.
+// fast-text-splitter core: a C++ port of LangChain's RecursiveCharacterTextSplitter.
 //
 // Two ideas make it fast:
 //

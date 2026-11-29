@@ -1,4 +1,4 @@
-"""Benchmark fastsplit against LangChain on the same text and settings.
+"""Benchmark fast-text-splitter against LangChain on the same text and settings.
 
     python bench/bench.py            # prints a markdown table
     python bench/bench.py --mb 50    # bigger corpus
@@ -14,7 +14,7 @@ import time
 
 from langchain_text_splitters import RecursiveCharacterTextSplitter as LC
 
-from fastsplit import RecursiveSplitter
+from fast_text_splitter import RecursiveSplitter
 
 WORDS = ("the model retrieves relevant chunks from a vector store before generating "
          "an answer embeddings attention token context window latency throughput "
@@ -65,8 +65,8 @@ def main():
     print(f"{len(docs)} docs, {a.mb:g} MB, chunk_size={a.chunk_size}, overlap={a.overlap}, {cores} cores\n")
     print("| splitter | time | MB/s | speedup |")
     print("|---|---:|---:|---:|")
-    for name, t in [("langchain-text-splitters", t_lc), ("fastsplit (1 thread)", t_fs),
-                    (f"fastsplit split_texts ({cores} threads)", t_par)]:
+    for name, t in [("langchain-text-splitters", t_lc), ("fast-text-splitter (1 thread)", t_fs),
+                    (f"fast-text-splitter split_texts ({cores} threads)", t_par)]:
         print(f"| {name} | {t:.2f}s | {a.mb / t:.1f} | {t_lc / t:.1f}x |")
     print("\nOutputs identical: yes")
 

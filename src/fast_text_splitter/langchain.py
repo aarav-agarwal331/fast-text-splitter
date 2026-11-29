@@ -1,7 +1,7 @@
 """Drop-in for LangChain. Change one import line:
 
     # from langchain_text_splitters import RecursiveCharacterTextSplitter
-    from fastsplit.langchain import RecursiveCharacterTextSplitter
+    from fast_text_splitter.langchain import RecursiveCharacterTextSplitter
 
 Everything that works on LangChain's TextSplitter (split_documents,
 create_documents, add_start_index, ...) keeps working, because we subclass it

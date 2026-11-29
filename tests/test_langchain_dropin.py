@@ -1,6 +1,6 @@
 from langchain_text_splitters import RecursiveCharacterTextSplitter as LC
 
-from fastsplit.langchain import RecursiveCharacterTextSplitter as FS
+from fast_text_splitter.langchain import RecursiveCharacterTextSplitter as FS
 
 TEXT = "First paragraph here.\n\nSecond one, a bit longer than the first.\n\n" * 30
 

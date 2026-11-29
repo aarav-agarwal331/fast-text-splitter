@@ -1,16 +1,16 @@
-# fastsplit
+# fast-text-splitter
 
 LangChain's `RecursiveCharacterTextSplitter`, rewritten in C++. Same chunks, 4 to 12x faster on one core, and up to ~50x when you split a batch of documents across cores.
 
 ```bash
-pip install fastsplit
+pip install fast-text-splitter
 ```
 
 ```python
 # before
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 # after
-from fastsplit.langchain import RecursiveCharacterTextSplitter
+from fast_text_splitter.langchain import RecursiveCharacterTextSplitter
 
 splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
 docs = splitter.split_documents(docs)   # everything else works the same
@@ -21,7 +21,7 @@ That's the whole migration. `split_documents`, `create_documents`, `add_start_in
 No LangChain? Use the core directly. It has no dependencies:
 
 ```python
-from fastsplit import RecursiveSplitter
+from fast_text_splitter import RecursiveSplitter
 
 s = RecursiveSplitter(chunk_size=1000, chunk_overlap=200)
 chunks = s.split_text(text)
@@ -34,7 +34,7 @@ batches = s.split_texts(list_of_texts)          # parallel, uses every core
 
 **Apple M5 Max, 18 cores, Python 3.15**
 
-| chunk_size / overlap | langchain-text-splitters | fastsplit, 1 thread | fastsplit `split_texts`, 18 threads |
+| chunk_size / overlap | langchain-text-splitters | fast-text-splitter, 1 thread | fast-text-splitter `split_texts`, 18 threads |
 |---|---:|---:|---:|
 | 200 / 20 | 6.80 s | 0.55 s (12.3x) | 0.14 s (49.9x) |
 | 1000 / 200 | 1.19 s | 0.14 s (8.8x) | 0.04 s (28.8x) |
@@ -42,7 +42,7 @@ batches = s.split_texts(list_of_texts)          # parallel, uses every core
 
 **4-core Intel Xeon @ 2.1 GHz (cloud VM), Python 3.13, 20 MB**
 
-| chunk_size / overlap | langchain-text-splitters | fastsplit, 1 thread | fastsplit `split_texts`, 4 threads |
+| chunk_size / overlap | langchain-text-splitters | fast-text-splitter, 1 thread | fast-text-splitter `split_texts`, 4 threads |
 |---|---:|---:|---:|
 | 200 / 20 | 1.71 s | 0.13 s (12.9x) | 0.06 s (29.5x) |
 | 1000 / 200 | 0.33 s | 0.03 s (9.8x) | 0.02 s (17.1x) |
@@ -55,7 +55,7 @@ That's the point of the project, so it's tested hard. `tests/test_parity.py` use
 
 ## What's supported
 
-| option | fastsplit |
+| option | fast-text-splitter |
 |---|---|
 | `chunk_size`, `chunk_overlap` | yes |
 | `separators` (plain strings) | yes |

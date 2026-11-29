@@ -3,7 +3,7 @@ requires = ["scikit-build-core>=0.10", "pybind11>=2.13"]
 build-backend = "scikit_build_core.build"
 
 [project]
-name = "fastsplit"
+name = "fast-text-splitter"
 version = "0.1.0"
 description = "Drop-in C++ replacement for LangChain's RecursiveCharacterTextSplitter. Same chunks, much faster."
 readme = "README.md"
@@ -25,11 +25,11 @@ langchain = ["langchain-text-splitters>=0.3"]
 test = ["pytest>=8", "hypothesis>=6", "langchain-text-splitters>=0.3"]
 
 [project.urls]
-Homepage = "https://github.com/aarav-agarwal331/fastsplit"
-Issues = "https://github.com/aarav-agarwal331/fastsplit/issues"
+Homepage = "https://github.com/aarav-agarwal331/fast-text-splitter"
+Issues = "https://github.com/aarav-agarwal331/fast-text-splitter/issues"
 
 [tool.scikit-build]
-wheel.packages = ["src/fastsplit"]
+wheel.packages = ["src/fast_text_splitter"]
 minimum-version = "build-system.requires"
 
 [tool.cibuildwheel]

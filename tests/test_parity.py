@@ -1,4 +1,4 @@
-"""The core promise: fastsplit gives exactly the same chunks as LangChain.
+"""The core promise: fast-text-splitter gives exactly the same chunks as LangChain.
 
 Hypothesis generates thousands of random texts and settings, and every one has
 to match LangChain's output exactly. When it finds a mismatch it shrinks it
@@ -12,7 +12,7 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter as LC
 
 import os
 
-from fastsplit import RecursiveSplitter
+from fast_text_splitter import RecursiveSplitter
 
 # Fewer examples when CI runs the suite once per wheel.
 N = 300 if os.environ.get("HYPOTHESIS_PROFILE") == "ci" else 3000

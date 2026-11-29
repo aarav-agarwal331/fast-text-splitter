@@ -1,4 +1,4 @@
-# How fastsplit works
+# How fast-text-splitter works
 
 This is the walkthrough to read before you present the project. Each section covers one design decision, why it was made, and what you'd say about it in two sentences.
 

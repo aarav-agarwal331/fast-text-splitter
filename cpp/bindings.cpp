@@ -68,7 +68,7 @@ py::list to_python(const RawStr& src, const std::vector<Chunk>& chunks) {
 }  // namespace
 
 PYBIND11_MODULE(_core, m) {
-    m.doc() = "C++ core of fastsplit";
+    m.doc() = "C++ core of fast-text-splitter";
 
     py::class_<RecursiveSplitter>(m, "RecursiveSplitter")
         .def(py::init([](std::size_t chunk_size, std::size_t chunk_overlap,

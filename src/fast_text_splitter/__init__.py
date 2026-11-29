@@ -1,6 +1,6 @@
-"""fastsplit: LangChain-compatible recursive text splitting, in C++.
+"""fast-text-splitter: LangChain-compatible recursive text splitting, in C++.
 
-    >>> from fastsplit import RecursiveSplitter
+    >>> from fast_text_splitter import RecursiveSplitter
     >>> RecursiveSplitter(chunk_size=10, chunk_overlap=0).split_text("hello there world")
     ['hello', 'there', 'world']
 """

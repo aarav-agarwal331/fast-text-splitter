@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.15)
-project(fastsplit LANGUAGES CXX)
+project(fast_text_splitter LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,4 +14,4 @@ find_package(Threads REQUIRED)
 pybind11_add_module(_core cpp/bindings.cpp cpp/splitter.cpp)
 target_include_directories(_core PRIVATE cpp)
 target_link_libraries(_core PRIVATE Threads::Threads)
-install(TARGETS _core DESTINATION fastsplit)
+install(TARGETS _core DESTINATION fast_text_splitter)
