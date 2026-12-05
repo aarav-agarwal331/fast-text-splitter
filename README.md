@@ -93,7 +93,7 @@ pytest
 python bench/bench.py
 ```
 
-Wheels for Linux, macOS (Intel and Apple Silicon) and Windows, Python 3.9 to 3.13, are built by GitHub Actions on every release.
+Wheels for Linux, macOS (Intel and Apple Silicon) and Windows, Python 3.9 to 3.15, are built by GitHub Actions on every release.
 
 ## License
 

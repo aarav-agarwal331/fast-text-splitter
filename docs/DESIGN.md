@@ -1,6 +1,6 @@
 # How fast-text-splitter works
 
-This is the walkthrough to read before you present the project. Each section covers one design decision, why it was made, and what you'd say about it in two sentences.
+A walkthrough of the design. Each section covers one decision, why it was made, and how it was tested.
 
 ## 1. What the algorithm does
 

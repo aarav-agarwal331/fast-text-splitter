@@ -33,7 +33,7 @@ wheel.packages = ["src/fast_text_splitter"]
 minimum-version = "build-system.requires"
 
 [tool.cibuildwheel]
-build = "cp39-* cp310-* cp311-* cp312-* cp313-*"
+build = "cp39-* cp310-* cp311-* cp312-* cp313-* cp314-* cp315-*"
 skip = "*-musllinux_i686 *-win32 *-manylinux_i686"
 test-extras = ["test"]
 test-command = "pytest {project}/tests -q"
