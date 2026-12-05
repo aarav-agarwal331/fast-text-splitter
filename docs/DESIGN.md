@@ -63,10 +63,23 @@ Most users can't compile C++. GitHub Actions uses `cibuildwheel` to build pre-co
 
 **Portability bug avoided:** an early draft used `std::basic_string_view<uint8_t>`. That compiles with GCC but not with recent versions of Apple's libc++, which removed `char_traits` for non-character types. Switching to `char` / `char16_t` / `char32_t` fixed it. Note that `char` can be signed, so the code converts through `unsigned char` (see `cp()`).
 
-## 7. What's next (good issues to open yourself)
+## 7. Regex separators: a tiny matcher instead of a regex engine
+
+`from_language` hands LangChain's separators over as regexes. Linking a full regex engine (RE2, PCRE) would add a dependency and still not match Python's `re` exactly in corner cases, and "identical output" is the whole point. Instead, `_compile_separator` in `langchain.py` runs Python's *own* regex parser (`re._parser`) and translates the result into a short list of nodes: a character class (with `\s`, negation, and a repeat count `min..max`, greedy or lazy), an ordered alternation, or a lookahead. Anything else (`\w`, `\b`, `^`, lookbehinds, capturing or repeated groups, flags, or a pattern that can match `""`) returns None and the splitter falls back to LangChain.
+
+The C++ side (`match` in `splitter.cpp`) is a backtracking matcher: at each choice point it tries options in the order `re` does (most repeats first for greedy, fewest first for lazy, alternatives left to right) and takes the first one for which the rest of the pattern matches. That gives the same leftmost match *and the same length* as `re`. Two details matter:
+
+- **The search never looks past the piece.** LangChain calls `re.split` on the substring it is splitting, so a lookahead or a `$` at the end of a piece can't see the text after it. Our spans point into the whole document, so every search is bounded by the span's end. A mutation test (letting lookaheads see the whole text) made 3 tests fail.
+- **Matches vary in length**, so `split_on` takes each match's length from the matcher instead of assuming a fixed separator size.
+
+For speed, the literal text every match starts with (`"\nElseIf"` for `"\nElseIf\s+"`) is found with `find()` first, and the matcher only runs there.
+
+Testing: besides the per-language Hypothesis test, `test_random_regexes_match_langchain` builds random small regexes from all supported pieces and compares against LangChain. Breaking lazy repeats, alternation order, or the span bound each makes the suite fail.
+
+## 8. What's next (good issues to open yourself)
 
 - `from_tiktoken_encoder` support: token-length splitting is the other popular mode, and it currently falls back to LangChain.
-- `MarkdownTextSplitter` / Markdown, RST and VB6 presets: their separators are variable-length regexes (`#{1,6}`, `=+`, `\s+`, lookaheads), so they still fall back. All other `from_language` presets use the C++ path: fixed-length regex separators (escapes, `.`, `[...]`, `$`) are compiled by `_compile_separator` in `langchain.py` using Python's own regex parser and matched in `find_pattern` / `SepKind::AtEnd` in `splitter.cpp`.
+- VB6 is only 1.2–2.5x faster on one thread: its lookahead separators are tried at every newline. A first-character set per pattern (skip a newline unless the next character can start a match) would cut most of that.
 - A SIMD search for the multi-character separators.
 
 ## The 2-minute video

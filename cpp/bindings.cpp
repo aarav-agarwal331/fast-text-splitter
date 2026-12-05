@@ -30,8 +30,48 @@ KeepSeparator parse_keep(const py::object& keep) {
     throw py::value_error("keep_separator must be True, False, 'start' or 'end'");
 }
 
+// A regex separator program, as built by _compile_separator in langchain.py.
+// Each node is one of
+//   ("c", negate, [(lo, hi), ...], space, min, max, greedy)   max = -1: unbounded
+//   ("alt", [nodes, nodes, ...])
+//   ("not", nodes) / ("ahead", nodes)                          lookaheads
+std::vector<Node> parse_nodes(const py::handle& seq) {
+    std::vector<Node> out;
+    for (const py::handle& h : seq.cast<py::list>()) {
+        auto t = h.cast<py::tuple>();
+        auto tag = t[0].cast<std::string>();
+        Node nd;
+        if (tag == "c") {
+            nd.type = Node::Class;
+            nd.cc.negate = t[1].cast<bool>();
+            for (const py::handle& r : t[2].cast<py::list>()) {
+                auto rr = r.cast<py::tuple>();
+                nd.cc.ranges.emplace_back(static_cast<char32_t>(rr[0].cast<std::uint32_t>()),
+                                          static_cast<char32_t>(rr[1].cast<std::uint32_t>()));
+            }
+            nd.cc.space = t[3].cast<bool>();
+            nd.min = t[4].cast<std::size_t>();
+            auto mx = t[5].cast<long long>();
+            nd.max = mx < 0 ? static_cast<std::size_t>(-1) : static_cast<std::size_t>(mx);
+            nd.greedy = t[6].cast<bool>();
+            if (nd.max < nd.min) throw py::value_error("bad repeat bounds");
+        } else if (tag == "alt") {
+            nd.type = Node::Alt;
+            for (const py::handle& alt : t[1].cast<py::list>()) nd.alts.push_back(parse_nodes(alt));
+            if (nd.alts.empty()) throw py::value_error("empty alternation");
+        } else if (tag == "not" || tag == "ahead") {
+            nd.type = tag == "not" ? Node::NotAhead : Node::Ahead;
+            nd.alts.push_back(parse_nodes(t[1]));
+        } else {
+            throw py::value_error("unknown pattern node");
+        }
+        out.push_back(std::move(nd));
+    }
+    return out;
+}
+
 // patterns[i] is None (literal), the string "$" (end-of-text anchor), or a
-// list of (negate, [(lo, hi), ...]) character classes, one per position.
+// node list (see parse_nodes).
 std::vector<SeparatorSpec> parse_patterns(const py::list& patterns) {
     std::vector<SeparatorSpec> out;
     for (const py::handle& p : patterns) {
@@ -43,17 +83,7 @@ std::vector<SeparatorSpec> parse_patterns(const py::list& patterns) {
             spec.kind = SepKind::AtEnd;
         } else {
             spec.kind = SepKind::Pattern;
-            for (const py::handle& pos : p.cast<py::list>()) {
-                auto t = pos.cast<py::tuple>();
-                CharClass cc;
-                cc.negate = t[0].cast<bool>();
-                for (const py::handle& r : t[1].cast<py::list>()) {
-                    auto rr = r.cast<py::tuple>();
-                    cc.ranges.emplace_back(static_cast<char32_t>(rr[0].cast<std::uint32_t>()),
-                                           static_cast<char32_t>(rr[1].cast<std::uint32_t>()));
-                }
-                spec.pattern.push_back(std::move(cc));
-            }
+            spec.pattern = parse_nodes(p);
         }
         out.push_back(std::move(spec));
     }

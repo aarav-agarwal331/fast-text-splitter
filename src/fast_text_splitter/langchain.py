@@ -26,21 +26,27 @@ _P = _sre_parse
 _AT_END = _P.AT_END
 
 # A compiled separator: (text to search for, how it matches). ``how`` is None
-# for plain text, "$" for LaTeX's end-of-text anchor, or a list of
-# (negate, [(lo, hi), ...]) character classes, one per position.
-_Compiled = "tuple[str, None | str | list[tuple[bool, list[tuple[int, int]]]]]"
+# for plain text, "$" for LaTeX's end-of-text anchor, or a node list for the
+# C++ matcher:
+#   ("c", negate, [(lo, hi), ...], space, min, max, greedy)   one character class,
+#                                                              repeated min..max (-1: no limit)
+#   ("alt", [nodes, ...])                                      ordered alternation
+#   ("not", nodes) / ("ahead", nodes)                          lookaheads
+_Compiled = "tuple[str, None | str | list[tuple]]"
+
+_MAXREPEAT = _P.MAXREPEAT
 
 
-def _char_class(op: Any, av: Any, flags: int) -> tuple[bool, list[tuple[int, int]]] | None:
-    """One position of a fixed-length pattern, or None if it is not a single character."""
+def _char_class(op: Any, av: Any, flags: int) -> tuple[bool, list[tuple[int, int]], bool] | None:
+    """One character position as (negate, ranges, also_matches_\\s), or None."""
     if op is _P.LITERAL:
-        return False, [(av, av)]
+        return False, [(av, av)], False
     if op is _P.NOT_LITERAL:
-        return True, [(av, av)]
+        return True, [(av, av)], False
     if op is _P.ANY:  # "." matches anything but "\n", unless DOTALL
-        return (True, []) if flags & re.DOTALL else (True, [(10, 10)])
+        return (True, [], False) if flags & re.DOTALL else (True, [(10, 10)], False)
     if op is _P.IN:
-        negate, ranges = False, []
+        negate, ranges, space = False, [], False
         for i, (iop, iav) in enumerate(av):
             if iop is _P.NEGATE and i == 0:
                 negate = True
@@ -48,31 +54,90 @@ def _char_class(op: Any, av: Any, flags: int) -> tuple[bool, list[tuple[int, int
                 ranges.append((iav, iav))
             elif iop is _P.RANGE:
                 ranges.append(tuple(iav))
-            else:  # \s, \w, ... depend on Unicode tables; leave them to re
+            elif iop is _P.CATEGORY and iav is _P.CATEGORY_SPACE:
+                space = True  # \s: same set as str.isspace() (Py_UNICODE_ISSPACE)
+            else:  # \w, \d, ... depend on Unicode tables; leave them to re
                 return None
-        return negate, ranges
+        return negate, ranges, space
     return None
+
+
+def _nodes(tokens: Any, flags: int) -> list[tuple] | None:
+    """Translate parsed regex tokens into the C++ matcher's nodes, or None."""
+    out: list[tuple] = []
+    for op, av in tokens:
+        cc = _char_class(op, av, flags)
+        if cc is not None:
+            out.append(("c", cc[0], cc[1], cc[2], 1, 1, True))
+        elif op is _P.MAX_REPEAT or op is _P.MIN_REPEAT:
+            lo, hi, sub = av
+            sub = list(sub)
+            if len(sub) != 1:  # repeats of groups would need a real regex engine
+                return None
+            cc = _char_class(*sub[0], flags)
+            if cc is None:
+                return None
+            out.append(("c", cc[0], cc[1], cc[2], lo, -1 if hi is _MAXREPEAT or hi == _MAXREPEAT else hi,
+                        op is _P.MAX_REPEAT))
+        elif op is _P.SUBPATTERN:
+            group, add_flags, del_flags, sub = av
+            # A capturing group would add items to LangChain's re.split output.
+            if group is not None or add_flags or del_flags:
+                return None
+            inner = _nodes(sub, flags)
+            if inner is None:
+                return None
+            out.extend(inner)
+        elif op is _P.BRANCH:
+            alts = [_nodes(a, flags) for a in av[1]]
+            if any(a is None for a in alts):
+                return None
+            out.append(("alt", alts))
+        elif op is _P.ASSERT_NOT or op is _P.ASSERT:
+            direction, sub = av
+            if direction != 1:  # lookbehind
+                return None
+            inner = _nodes(sub, flags)
+            if inner is None:
+                return None
+            out.append(("not" if op is _P.ASSERT_NOT else "ahead", inner))
+        else:  # anchors, backreferences, \b, atomic groups, ...
+            return None
+    return out
+
+
+def _min_len(nodes: list[tuple]) -> int:
+    n = 0
+    for nd in nodes:
+        if nd[0] == "c":
+            n += nd[4]
+        elif nd[0] == "alt":
+            n += min(_min_len(a) for a in nd[1])
+    return n
 
 
 def _compile_separator(pattern: str) -> _Compiled | None:
     r"""Turn one regex separator into something the C++ core can match exactly.
 
     ``from_language`` turns on ``is_separator_regex``, but most of its separators
-    (``\ndef ``, ``\nclass ``, ...) contain no regex syntax at all. Others only
-    use escapes (R's ``\nlibrary\(``, LaTeX's ``\n\\section{``), single-character
-    wildcards or classes (COBOL's ``\nSTOP RUN.``, Haskell's ``\n| ``, which
-    Python reads as ``[\n ]``), or the ``$`` anchor (LaTeX). All of these have
-    one fixed match length, so leftmost-first search finds the same matches as
-    ``re``. We ask Python's own regex parser, so anything else (repeats,
-    alternation of strings, lookarounds, ``\s``, case-insensitive flags)
-    returns None and that splitter stays on LangChain's code.
+    (``\ndef ``, ``\nclass ``, ...) contain no regex syntax at all; those become
+    plain text. The rest use a small part of the regex language: escapes (R's
+    ``\nlibrary\(``), character classes and ``.``, repeats of one character
+    (Markdown's ``\n#{1,6} ``, RST's ``\n=+\n``), ``\s``, non-capturing
+    alternation and lookaheads (VB6's ``\n(?!End\s)(?:Public|...)\s+?Sub\s+``),
+    and the ``$`` anchor (LaTeX). The C++ side matches those with a
+    backtracking matcher that tries options in the same order as ``re``, so it
+    finds the same matches. We ask Python's own regex parser, so anything else
+    (repeated groups, lookbehinds, ``\w``, ``\b``, ``^``, flags like
+    ``(?i)``/``(?m)``, patterns that can match "") returns None and that
+    splitter stays on LangChain's code.
     """
     try:
         parsed = _P.parse(pattern)
     except Exception:  # invalid regex: let LangChain raise its own error
         return None
     flags = parsed.state.flags
-    if flags & (re.IGNORECASE | re.MULTILINE):
+    if flags & (re.IGNORECASE | re.MULTILINE | re.ASCII | re.VERBOSE):
         return None
     tokens = list(parsed)
     if not tokens:
@@ -81,10 +146,10 @@ def _compile_separator(pattern: str) -> _Compiled | None:
         return pattern, "$"
     if all(op is _P.LITERAL for op, _ in tokens):
         return "".join(chr(av) for _, av in tokens), None
-    classes = [_char_class(op, av, flags) for op, av in tokens]
-    if any(c is None for c in classes):
+    nodes = _nodes(tokens, flags)
+    if nodes is None or _min_len(nodes) == 0:
         return None
-    return pattern, classes  # type: ignore[return-value]
+    return pattern, nodes  # type: ignore[return-value]
 
 
 def _regex_literal(pattern: str) -> str | None:
@@ -102,9 +167,9 @@ class RecursiveCharacterTextSplitter(_LC):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         # The C++ path covers literal separators and len(). Regex separators are
-        # fine too when each one only matches a fixed string (most of
-        # from_language). Anything else (real regexes, token counting) falls
-        # back to LangChain.
+        # fine too when _compile_separator can translate them (every
+        # from_language preset). Anything else (other regexes, token counting)
+        # falls back to LangChain.
         self._fast = None
         if self._length_function is not len:
             return

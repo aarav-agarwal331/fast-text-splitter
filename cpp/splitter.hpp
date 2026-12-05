@@ -23,27 +23,56 @@ namespace fastsplit {
 
 enum class KeepSeparator { None, Start, End };
 
-// One position of a fixed-length regex separator: a set of code point ranges,
-// possibly negated. "." is {negate, [\n]}, "[ab]" is {[a,a],[b,b]}.
+// Same characters as Python's str.isspace() and as re's \s on str patterns
+// (both use Py_UNICODE_ISSPACE), so strip() and \s match exactly.
+inline bool is_py_space(char32_t c) {
+    switch (c) {
+        case 0x09: case 0x0A: case 0x0B: case 0x0C: case 0x0D:
+        case 0x1C: case 0x1D: case 0x1E: case 0x1F: case 0x20:
+        case 0x85: case 0xA0: case 0x1680:
+        case 0x2028: case 0x2029: case 0x202F: case 0x205F: case 0x3000:
+            return true;
+        default:
+            return c >= 0x2000 && c <= 0x200A;
+    }
+}
+
+// One character of a regex separator: a set of code point ranges, optionally
+// plus \s, possibly negated. "." is {negate, [\n]}, "[ab]" is {[a,a],[b,b]}.
 struct CharClass {
     bool negate = false;
+    bool space = false;  // also matches \s
     std::vector<std::pair<char32_t, char32_t>> ranges;
     bool match(char32_t c) const {
+        bool in = space && is_py_space(c);
         for (const auto& r : ranges)
-            if (c >= r.first && c <= r.second) return !negate;
-        return negate;
+            if (in || (c >= r.first && c <= r.second)) { in = true; break; }
+        return in != negate;
     }
 };
 
-// How a separator matches. Most are plain text. A few regex separators from
-// LangChain's from_language are not plain text but are still easy to match
-// exactly: fixed-length patterns (Haskell's "\n| " is "[\n ]", COBOL's
-// "DIVISION." ends in "."), and LaTeX's "$" / "$$" end-of-text anchor.
+// A regex separator, as a tiny program for a backtracking matcher with the
+// same priorities as Python's re (greedy / lazy repeats of one character,
+// ordered alternation, lookaheads). Python's own parser builds it (see
+// _compile_separator in langchain.py); anything it can't express stays on
+// LangChain's code.
+struct Node {
+    enum Type { Class, Alt, NotAhead, Ahead } type = Class;
+    CharClass cc;                                // Class
+    std::size_t min = 1, max = 1;                // Class: repeat bounds; max may be npos
+    bool greedy = true;                          // Class
+    std::vector<std::vector<Node>> alts;         // Alt: alternatives; lookaheads: alts[0]
+};
+
+// How a separator matches. Most are plain text. Regex separators from
+// LangChain's from_language are a Node program (Haskell's "\n| " is "[\n ]",
+// Markdown's "\n#{1,6} ", VB6's lookaheads), and LaTeX's "$" / "$$" is the
+// end-of-text anchor.
 enum class SepKind { Literal, Pattern, AtEnd };
 
 struct SeparatorSpec {
     SepKind kind = SepKind::Literal;
-    std::vector<CharClass> pattern;  // SepKind::Pattern only
+    std::vector<Node> pattern;  // SepKind::Pattern only
 };
 
 struct Options {
@@ -88,9 +117,17 @@ struct Separator {
     std::u32string join;        // inserted between pieces when keep == None
     bool join_is_match = true;  // join == matched text, so re-joined pieces are a span of the input
     SepKind kind = SepKind::Literal;
-    std::vector<CharClass> pattern;
-    // Length of one match. 0 for the "" separator and for AtEnd.
-    std::size_t size() const { return kind == SepKind::Pattern ? pattern.size() : kind == SepKind::AtEnd ? 0 : s32.size(); }
+    std::vector<Node> pattern;
+    std::size_t min_len = 0;     // Pattern: shortest possible match (always > 0)
+    // Pattern: literal text every match starts with ("\nElseIf" for
+    // "\nElseIf\s+"), per string width, so the search can jump between its
+    // occurrences with find(). Empty if the pattern starts with a class.
+    std::u32string prefix32;
+    std::u16string prefix16;
+    std::string prefix8;
+    bool prefix_fits8 = true, prefix_fits16 = true;
+    // Length of one match of a Literal. Patterns vary per match.
+    std::size_t size() const { return s32.size(); }
     // The "" separator: split into single characters, always the last resort.
     bool is_empty() const { return kind == SepKind::Literal && s32.empty(); }
 };
