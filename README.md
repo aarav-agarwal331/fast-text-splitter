@@ -61,15 +61,16 @@ That's the point of the project, so it's tested hard. `tests/test_parity.py` use
 | `separators` (plain strings) | yes |
 | `keep_separator` (`True`, `False`, `"start"`, `"end"`) | yes |
 | `strip_whitespace` | yes |
-| `from_language(...)`, 20 of LangChain's 27 languages | yes (see below) |
-| `is_separator_regex=True` with real regex syntax | falls back to LangChain automatically |
+| `from_language(...)`, 24 of LangChain's 27 languages | yes (see below) |
+| `is_separator_regex=True` with fixed-length patterns (escapes, `.`, `[...]`, `$`) | yes |
+| `is_separator_regex=True` with variable-length regexes (`+`, `{1,6}`, `\s+`, lookarounds) | falls back to LangChain automatically |
 | custom `length_function` (e.g. token counting) | falls back to LangChain automatically |
 
 The fallback means the drop-in class is never wrong, just not faster in those two cases.
 
 ### Splitting code
 
-`from_language` works on the drop-in class too. LangChain marks every language's separators as regexes, but most of them (`"\nclass "`, `"\ndef "`, `"\nfunction "`, ...) contain no regex syntax, so they split exactly like plain strings. Those languages use the C++ path: Python, JS, TS, Java, Go, Rust, C, C++, C#, Kotlin, Scala, Swift, Ruby, PHP, Lua, Elixir, Solidity, Proto, PowerShell, HTML. Markdown, LaTeX, RST, R, Haskell, COBOL and VB6 use real regex syntax and fall back to LangChain.
+`from_language` works on the drop-in class too. LangChain marks every language's separators as regexes, but most of them (`"\nclass "`, `"\ndef "`, `"\nfunction "`, ...) contain no regex syntax, and most of the rest only use escapes (R's `"\nlibrary\("`, LaTeX's `"\n\\\\section{"`), single-character wildcards or classes (COBOL's `"\nSTOP RUN."`, Haskell's `"\n| "`) or the `$` anchor (LaTeX). All of those have one fixed match length, so the C++ core matches them exactly; Python's own regex parser decides which separators qualify. 24 languages use the C++ path: Python, JS, TS, Java, Go, Rust, C, C++, C#, Kotlin, Scala, Swift, Ruby, PHP, Lua, Elixir, Solidity, Proto, PowerShell, HTML, R, LaTeX, Haskell and COBOL. Markdown, RST and VB6 use variable-length regexes (`#{1,6}`, `=+`, `\s+`, lookaheads) and fall back to LangChain. With `keep_separator=False` LangChain re-joins pieces with the raw pattern text (e.g. a literal `$$` between pieces); the C++ path reproduces that too.
 
 ```python
 from langchain_text_splitters import Language
@@ -78,7 +79,7 @@ from fast_text_splitter.langchain import RecursiveCharacterTextSplitter
 splitter = RecursiveCharacterTextSplitter.from_language(Language.PYTHON, chunk_size=1000, chunk_overlap=200)
 ```
 
-On the Python standard library's own source (50 MB, Apple M5 Max) it's 3.0x faster on one thread at 1000/200 and 4.3x at 200/20, and 17 to 20x with `split_texts`. Code files are small, so per-call overhead matters more than on long prose. `python bench/bench.py --language python` reproduces it, and `tests/test_langchain_dropin.py` checks parity with Hypothesis for every fast-path language.
+On the Python standard library's own source (50 MB, Apple M5 Max) it's 3.0x faster on one thread at 1000/200 and 4.3x at 200/20, and 17 to 20x with `split_texts`. Code files are small, so per-call overhead matters more than on long prose. `python bench/bench.py --language python` reproduces it, and `tests/test_langchain_dropin.py` checks parity with Hypothesis for every fast-path language. On a 5.8 MB synthetic LaTeX document (before: fallback, 1x) it's 22x faster at 1000/200 and 16x at 200/20 on one thread.
 
 ## How it works
 

@@ -16,11 +16,35 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace fastsplit {
 
 enum class KeepSeparator { None, Start, End };
+
+// One position of a fixed-length regex separator: a set of code point ranges,
+// possibly negated. "." is {negate, [\n]}, "[ab]" is {[a,a],[b,b]}.
+struct CharClass {
+    bool negate = false;
+    std::vector<std::pair<char32_t, char32_t>> ranges;
+    bool match(char32_t c) const {
+        for (const auto& r : ranges)
+            if (c >= r.first && c <= r.second) return !negate;
+        return negate;
+    }
+};
+
+// How a separator matches. Most are plain text. A few regex separators from
+// LangChain's from_language are not plain text but are still easy to match
+// exactly: fixed-length patterns (Haskell's "\n| " is "[\n ]", COBOL's
+// "DIVISION." ends in "."), and LaTeX's "$" / "$$" end-of-text anchor.
+enum class SepKind { Literal, Pattern, AtEnd };
+
+struct SeparatorSpec {
+    SepKind kind = SepKind::Literal;
+    std::vector<CharClass> pattern;  // SepKind::Pattern only
+};
 
 struct Options {
     std::size_t chunk_size = 4000;
@@ -28,6 +52,14 @@ struct Options {
     std::vector<std::u32string> separators = {U"\n\n", U"\n", U" ", U""};
     KeepSeparator keep = KeepSeparator::Start;  // LangChain's keep_separator=True
     bool strip_whitespace = true;
+    // What to put between re-joined pieces when keep == None, one per
+    // separator. Empty means "the separator itself". LangChain joins with the
+    // raw regex pattern, so for is_separator_regex=True a separator like
+    // "\\nlibrary\\(" matches "\nlibrary(" but joins with "\nlibrary\\(".
+    std::vector<std::u32string> joins;
+    // Per separator, how it matches. Empty means all literal. For non-literal
+    // entries the matching `separators` string is ignored except as a label.
+    std::vector<SeparatorSpec> specs;
 };
 
 // A half-open range [b, e) of code point indices into the input text.
@@ -53,7 +85,14 @@ struct Separator {
     std::u16string s16;
     std::string s8;  // Latin-1 bytes
     bool fits8 = true, fits16 = true;
-    std::size_t size() const { return s32.size(); }
+    std::u32string join;        // inserted between pieces when keep == None
+    bool join_is_match = true;  // join == matched text, so re-joined pieces are a span of the input
+    SepKind kind = SepKind::Literal;
+    std::vector<CharClass> pattern;
+    // Length of one match. 0 for the "" separator and for AtEnd.
+    std::size_t size() const { return kind == SepKind::Pattern ? pattern.size() : kind == SepKind::AtEnd ? 0 : s32.size(); }
+    // The "" separator: split into single characters, always the last resort.
+    bool is_empty() const { return kind == SepKind::Literal && s32.empty(); }
 };
 
 class RecursiveSplitter {

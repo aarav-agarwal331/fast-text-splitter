@@ -30,6 +30,36 @@ KeepSeparator parse_keep(const py::object& keep) {
     throw py::value_error("keep_separator must be True, False, 'start' or 'end'");
 }
 
+// patterns[i] is None (literal), the string "$" (end-of-text anchor), or a
+// list of (negate, [(lo, hi), ...]) character classes, one per position.
+std::vector<SeparatorSpec> parse_patterns(const py::list& patterns) {
+    std::vector<SeparatorSpec> out;
+    for (const py::handle& p : patterns) {
+        SeparatorSpec spec;
+        if (p.is_none()) {
+            spec.kind = SepKind::Literal;
+        } else if (py::isinstance<py::str>(p)) {
+            if (p.cast<std::string>() != "$") throw py::value_error("unknown pattern string");
+            spec.kind = SepKind::AtEnd;
+        } else {
+            spec.kind = SepKind::Pattern;
+            for (const py::handle& pos : p.cast<py::list>()) {
+                auto t = pos.cast<py::tuple>();
+                CharClass cc;
+                cc.negate = t[0].cast<bool>();
+                for (const py::handle& r : t[1].cast<py::list>()) {
+                    auto rr = r.cast<py::tuple>();
+                    cc.ranges.emplace_back(static_cast<char32_t>(rr[0].cast<std::uint32_t>()),
+                                           static_cast<char32_t>(rr[1].cast<std::uint32_t>()));
+                }
+                spec.pattern.push_back(std::move(cc));
+            }
+        }
+        out.push_back(std::move(spec));
+    }
+    return out;
+}
+
 // The raw view of a Python str. Valid as long as the str object is alive.
 struct RawStr {
     int kind;
@@ -73,18 +103,23 @@ PYBIND11_MODULE(_core, m) {
     py::class_<RecursiveSplitter>(m, "RecursiveSplitter")
         .def(py::init([](std::size_t chunk_size, std::size_t chunk_overlap,
                          std::optional<std::vector<std::u32string>> separators,
-                         py::object keep_separator, bool strip_whitespace) {
+                         py::object keep_separator, bool strip_whitespace,
+                         std::optional<std::vector<std::u32string>> joins,
+                         std::optional<py::list> patterns) {
                  Options o;
                  o.chunk_size = chunk_size;
                  o.chunk_overlap = chunk_overlap;
                  if (separators) o.separators = *separators;
                  o.keep = parse_keep(keep_separator);
                  o.strip_whitespace = strip_whitespace;
+                 if (joins) o.joins = *joins;
+                 if (patterns) o.specs = parse_patterns(*patterns);
                  return RecursiveSplitter(std::move(o));
              }),
              py::arg("chunk_size") = 4000, py::arg("chunk_overlap") = 200,
              py::arg("separators") = py::none(), py::arg("keep_separator") = true,
-             py::arg("strip_whitespace") = true)
+             py::arg("strip_whitespace") = true, py::arg("joins") = py::none(),
+             py::arg("patterns") = py::none())
 
         .def("split_text",
              [](const RecursiveSplitter& self, const py::str& text) {

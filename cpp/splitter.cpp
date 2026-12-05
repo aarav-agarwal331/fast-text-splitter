@@ -51,6 +51,7 @@ private:
     using View = std::basic_string_view<C>;
 
     bool fits(const Separator& sep) const {
+        if (sep.kind != SepKind::Literal) return true;
         if constexpr (sizeof(C) == 1) return sep.fits8;
         else if constexpr (sizeof(C) == 2) return sep.fits16;
         else return true;
@@ -63,10 +64,26 @@ private:
     }
 
     // Absolute index of the next occurrence of sep in [from, span.e), or npos.
+    // (Not used for AtEnd, which split_on handles on its own.)
     std::size_t find(const Span& span, const Separator& sep, std::size_t from) const {
+        if (sep.kind == SepKind::Pattern) return find_pattern(span, sep, from);
         View hay(d_ + from, span.e - from);
         std::size_t r = hay.find(sep_view(sep));
         return r == View::npos ? npos : from + r;
+    }
+
+    // Leftmost match of a fixed-length pattern. Every match has the same
+    // length and there is no alternation, so this is exactly what re finds.
+    std::size_t find_pattern(const Span& span, const Separator& sep, std::size_t from) const {
+        const auto& pat = sep.pattern;
+        const std::size_t L = pat.size();
+        if (span.e < from + L) return npos;
+        for (std::size_t i = from; i + L <= span.e; ++i) {
+            std::size_t k = 0;
+            while (k < L && pat[k].match(cp(d_[i + k]))) ++k;
+            if (k == L) return i;
+        }
+        return npos;
     }
 
     // LangChain's _split_text_with_regex, but returning spans. Every mode
@@ -79,6 +96,14 @@ private:
         auto push = [&](std::size_t b, std::size_t e) {
             if (e > b) out.push_back(Span{b, e});  // LangChain drops empty pieces
         };
+        if (sep.kind == SepKind::AtEnd) {
+            // re.split("($)", t) cuts before a final "\n" and at the very end,
+            // in every keep_separator mode: "ab\n" -> ["ab", "\n"], "ab" -> ["ab"].
+            std::size_t cut = (span.e > span.b && cp(d_[span.e - 1]) == U'\n') ? span.e - 1 : span.e;
+            push(span.b, cut);
+            push(cut, span.e);
+            return out;
+        }
         const std::size_t L = sep.size();
         if (L == 0) {
             out.reserve(span.size());
@@ -111,11 +136,13 @@ private:
         const auto& seps = s_.seps_;
         std::size_t chosen = seps.size() - 1, next = seps.size();
         for (std::size_t i = first; i < seps.size(); ++i) {
-            if (seps[i].size() == 0) { chosen = i; break; }
+            if (seps[i].is_empty()) { chosen = i; break; }
+            // "$" matches every text, so re.search always finds it.
+            if (seps[i].kind == SepKind::AtEnd) { chosen = i; next = i + 1; break; }
             if (fits(seps[i]) && find(text, seps[i], text.b) != npos) { chosen = i; next = i + 1; break; }
         }
         const Separator& sep = seps[chosen];
-        const std::size_t join_len = o_.keep == KeepSeparator::None ? sep.size() : 0;
+        const std::size_t join_len = o_.keep == KeepSeparator::None ? sep.join.size() : 0;
 
         std::vector<Span> splits = split_on(text, sep);
         std::vector<Span> good;
@@ -155,15 +182,19 @@ private:
         // Fast path: the pieces sit next to each other in the input (with
         // exactly one separator between them if we drop separators), so the
         // joined chunk is just one span of the original text.
-        bool contiguous = true;
+        // If the join string differs from the matched text (regex escapes),
+        // the input never contains the joined chunk, so we must build it.
+        const bool joined_differs = o_.keep == KeepSeparator::None && !sep.join_is_match;
+        const std::size_t gap = o_.keep == KeepSeparator::None ? sep.size() : 0;
+        bool contiguous = !(joined_differs && b - a > 1);
         for (std::size_t i = a + 1; i < b && contiguous; ++i)
-            contiguous = sp[i].b == sp[i - 1].e + sep_len;
+            contiguous = sp[i].b == sp[i - 1].e + gap;
         if (contiguous) { emit_span(Span{sp[a].b, sp[b - 1].e}); return; }
 
         Chunk c;
         c.owned = true;
         for (std::size_t i = a; i < b; ++i) {
-            if (i > a) c.text += sep.s32;
+            if (i > a && sep_len) c.text += sep.join;
             for (std::size_t j = sp[i].b; j < sp[i].e; ++j) c.text.push_back(cp(d_[j]));
         }
         if (o_.strip_whitespace) {
@@ -189,9 +220,23 @@ RecursiveSplitter::RecursiveSplitter(Options opts) : opts_(std::move(opts)) {
     if (opts_.chunk_overlap > opts_.chunk_size)
         throw std::invalid_argument("chunk_overlap must be <= chunk_size");
     if (opts_.separators.empty()) opts_.separators = {U"\n\n", U"\n", U" ", U""};
-    for (const auto& s : opts_.separators) {
+    if (!opts_.joins.empty() && opts_.joins.size() != opts_.separators.size())
+        throw std::invalid_argument("joins must have one entry per separator");
+    if (!opts_.specs.empty() && opts_.specs.size() != opts_.separators.size())
+        throw std::invalid_argument("patterns must have one entry per separator");
+    for (std::size_t k = 0; k < opts_.separators.size(); ++k) {
+        const auto& s = opts_.separators[k];
         Separator sep;
         sep.s32 = s;
+        sep.join = opts_.joins.empty() ? s : opts_.joins[k];
+        sep.join_is_match = sep.join == s;
+        if (!opts_.specs.empty()) {
+            sep.kind = opts_.specs[k].kind;
+            sep.pattern = opts_.specs[k].pattern;
+            if (sep.kind != SepKind::Literal) sep.join_is_match = false;
+            if (sep.kind == SepKind::Pattern && sep.pattern.empty())
+                throw std::invalid_argument("pattern separators must not be empty");
+        }
         for (char32_t c : s) {
             if (c > 0xFF) sep.fits8 = false;
             if (c > 0xFFFF) sep.fits16 = false;

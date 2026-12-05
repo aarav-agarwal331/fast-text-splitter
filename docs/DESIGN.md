@@ -66,7 +66,7 @@ Most users can't compile C++. GitHub Actions uses `cibuildwheel` to build pre-co
 ## 7. What's next (good issues to open yourself)
 
 - `from_tiktoken_encoder` support: token-length splitting is the other popular mode, and it currently falls back to LangChain.
-- A `MarkdownTextSplitter` / language-specific separator presets (these are plain separators, so they already work, but they aren't documented).
+- `MarkdownTextSplitter` / Markdown, RST and VB6 presets: their separators are variable-length regexes (`#{1,6}`, `=+`, `\s+`, lookaheads), so they still fall back. All other `from_language` presets use the C++ path: fixed-length regex separators (escapes, `.`, `[...]`, `$`) are compiled by `_compile_separator` in `langchain.py` using Python's own regex parser and matched in `find_pattern` / `SepKind::AtEnd` in `splitter.cpp`.
 - A SIMD search for the multi-character separators.
 
 ## The 2-minute video
