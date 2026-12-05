@@ -1,10 +1,17 @@
 # fast-text-splitter
 
+[![PyPI](https://img.shields.io/pypi/v/fast-text-splitter)](https://pypi.org/project/fast-text-splitter/)
+[![Python versions](https://img.shields.io/badge/python-3.9%20to%203.15-blue)](https://pypi.org/project/fast-text-splitter/)
+[![tests](https://github.com/aarav-agarwal331/fast-text-splitter/actions/workflows/ci.yml/badge.svg)](https://github.com/aarav-agarwal331/fast-text-splitter/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 LangChain's `RecursiveCharacterTextSplitter`, rewritten in C++. Same chunks, 4 to 12x faster on one core, and up to ~50x when you split a batch of documents across cores.
 
 ```bash
 pip install fast-text-splitter
 ```
+
+Prebuilt wheels for Linux, macOS and Windows, CPython 3.9 to 3.15, so there's nothing to compile.
 
 ```python
 # before
