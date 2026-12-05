@@ -55,9 +55,10 @@ SLOW_LANGS = [l for l in LANGS if l not in FAST_LANGS]
 
 def test_every_language_gets_the_fast_path():
     assert SLOW_LANGS == []
-    for lang in (Language.PYTHON, Language.JS, Language.R, Language.LATEX, Language.COBOL,
-                 Language.HASKELL, Language.MARKDOWN, Language.RST, Language.VISUALBASIC6):
-        assert lang in FAST_LANGS, lang
+    # Older langchain-text-splitters (the newest one for Python 3.9/3.10) lacks some languages.
+    for name in ("PYTHON", "JS", "R", "LATEX", "COBOL", "HASKELL", "MARKDOWN", "RST", "VISUALBASIC6"):
+        lang = getattr(Language, name, None)
+        assert lang is None or lang in FAST_LANGS, lang
     for lang in FAST_LANGS:
         assert FS.from_language(lang, chunk_size=50, chunk_overlap=0)._fast is not None
 
