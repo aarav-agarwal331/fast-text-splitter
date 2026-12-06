@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Faster regex and newline separators: a first-character table per pattern, a per-document index of newline positions shared by every `"\n"`-led separator, and a `memchr`-based search for strings stored as UCS-2/UCS-4. VB6 goes from 1.2x to 2.8x faster than LangChain on one thread (2.5x to 5.8x at 200/20). Python source goes from 3.0x to 4.4x, Markdown from 4.2x to 8.1x and RST from 4.0x to 7.4x. Output unchanged (same Hypothesis parity tests, plus new ones for wide strings).
+
 ## 0.1.0
 
 First release.

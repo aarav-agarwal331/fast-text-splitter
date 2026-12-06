@@ -1,6 +1,8 @@
 #include "splitter.hpp"
 
 #include <algorithm>
+#include <cstdint>
+#include <cstring>
 #include <stdexcept>
 
 namespace fastsplit {
@@ -16,6 +18,58 @@ inline char32_t cp(C c) {
     else return static_cast<char32_t>(c);
 }
 
+// First index of code unit c in [p, p + n), or npos. For 1-byte strings this
+// is memchr. libc++/libstdc++ search 2- and 4-byte strings one unit at a time,
+// which made scanning for "\n" the hottest loop on any text with a code
+// point above U+00FF (CJK, emoji, ...). memchr on the low byte is
+// vectorised; each byte hit is checked for alignment and the full unit.
+// Text where that byte is common (e.g. U+0Axx scripts for "\n") makes too
+// many false hits, so after a few we fall back to the plain loop.
+template <class C>
+inline std::size_t find_unit(const C* p, std::size_t n, C c) {
+    if constexpr (sizeof(C) == 1) {
+        const void* r = std::memchr(p, static_cast<unsigned char>(c), n);
+        return r ? static_cast<std::size_t>(static_cast<const C*>(r) - p) : npos;
+    } else {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ || defined(_WIN32)
+        const unsigned char lo = static_cast<unsigned char>(static_cast<std::uint32_t>(c) & 0xFF);
+        const unsigned char* b = reinterpret_cast<const unsigned char*>(p);
+        const std::size_t nb = n * sizeof(C);
+        std::size_t at = 0;
+        for (int misses = 0; misses < 32;) {
+            const void* r = std::memchr(b + at, lo, nb - at);
+            if (!r) return npos;
+            std::size_t off = static_cast<std::size_t>(static_cast<const unsigned char*>(r) - b);
+            if (off % sizeof(C) == 0 && p[off / sizeof(C)] == c) return off / sizeof(C);
+            ++misses;
+            at = off + 1;
+        }
+        for (std::size_t i = (at + sizeof(C) - 1) / sizeof(C); i < n; ++i)
+            if (p[i] == c) return i;
+        return npos;
+#else
+        for (std::size_t i = 0; i < n; ++i)
+            if (p[i] == c) return i;
+        return npos;
+#endif
+    }
+}
+
+// First index of needle in [p, p + n), or npos. needle is not empty.
+template <class C>
+inline std::size_t find_text(const C* p, std::size_t n, std::basic_string_view<C> needle) {
+    const std::size_t m = needle.size();
+    if (m > n) return npos;
+    std::size_t i = 0;
+    while (true) {
+        std::size_t r = find_unit(p + i, n - m + 1 - i, needle[0]);
+        if (r == npos) return npos;
+        i += r;
+        if (std::equal(needle.begin() + 1, needle.end(), p + i + 1)) return i;
+        ++i;
+    }
+}
+
 // Shortest text a node list can match.
 std::size_t min_length(const std::vector<Node>& seq) {
     std::size_t n = 0;
@@ -28,6 +82,33 @@ std::size_t min_length(const std::vector<Node>& seq) {
         }
     }
     return n;
+}
+
+// Collect the classes that can match the first character consumed from
+// seq[i:] followed by `then` (a stack of continuations). Returns false if that
+// whole program can match without consuming anything.
+bool first_classes(const std::vector<Node>& seq, std::size_t i,
+                   const std::vector<std::pair<const std::vector<Node>*, std::size_t>>& then,
+                   std::vector<const CharClass*>& out) {
+    for (; i < seq.size(); ++i) {
+        const Node& nd = seq[i];
+        if (nd.type == Node::Class) {
+            out.push_back(&nd.cc);
+            if (nd.min > 0) return true;
+        } else if (nd.type == Node::Alt) {
+            auto rest = then;
+            rest.emplace_back(&seq, i + 1);
+            bool all = true;
+            for (const auto& alt : nd.alts) all = first_classes(alt, 0, rest, out) && all;
+            return all;
+        }
+        // Lookaheads consume nothing; skipping them only widens the set.
+    }
+    if (then.empty()) return false;
+    auto up = then;
+    auto [s, j] = up.back();
+    up.pop_back();
+    return first_classes(*s, j, up, out);
 }
 
 }  // namespace
@@ -52,6 +133,49 @@ private:
 
     using View = std::basic_string_view<C>;
 
+    // Positions of every "\n" in the document, built on first use. Most
+    // separators of code languages start with "\n" (VB6 has 14 of them), and
+    // split_recursive searches a piece for each separator in turn, so without
+    // this every one of them rescans the same newlines. With it, the text is
+    // scanned once and each search walks this list.
+    mutable std::vector<std::uint32_t> nl_;
+    mutable bool nl_built_ = false;
+
+    bool indexable(View needle) const {
+        return !needle.empty() && needle[0] == C('\n') && n_ <= UINT32_MAX;
+    }
+
+    const std::vector<std::uint32_t>& newlines() const {
+        if (!nl_built_) {
+            nl_built_ = true;
+            for (std::size_t i = 0;; ++i) {
+                std::size_t r = find_unit(d_ + i, n_ - i, C('\n'));
+                if (r == npos) break;
+                i += r;
+                nl_.push_back(static_cast<std::uint32_t>(i));
+            }
+        }
+        return nl_;
+    }
+
+    // First newline position >= from.
+    std::vector<std::uint32_t>::const_iterator nl_from(std::size_t from) const {
+        const auto& nl = newlines();
+        return std::lower_bound(nl.begin(), nl.end(), static_cast<std::uint32_t>(from));
+    }
+
+    // Absolute index of needle in [from, span.e), or npos.
+    std::size_t find_in(const Span& span, std::size_t from, View needle) const {
+        if (indexable(needle)) {
+            const std::size_t m = needle.size();
+            for (auto it = nl_from(from); it != nl_.end() && *it + m <= span.e; ++it)
+                if (std::equal(needle.begin() + 1, needle.end(), d_ + *it + 1)) return *it;
+            return npos;
+        }
+        std::size_t r = find_text(d_ + from, span.e - from, needle);
+        return r == npos ? npos : from + r;
+    }
+
     bool fits(const Separator& sep) const {
         if (sep.kind != SepKind::Literal) return true;
         if constexpr (sizeof(C) == 1) return sep.fits8;
@@ -71,9 +195,7 @@ private:
     std::size_t find(const Span& span, const Separator& sep, std::size_t from, std::size_t& len) const {
         if (sep.kind == SepKind::Pattern) return find_pattern(span, sep, from, len);
         len = sep.size();
-        View hay(d_ + from, span.e - from);
-        std::size_t r = hay.find(sep_view(sep));
-        return r == View::npos ? npos : from + r;
+        return find_in(span, from, sep_view(sep));
     }
 
     // Leftmost match, tried start by start with re's priorities, like
@@ -81,21 +203,36 @@ private:
     // span.e, because LangChain calls re on the piece, not the whole text.
     std::size_t find_pattern(const Span& span, const Separator& sep, std::size_t from, std::size_t& len) const {
         const Cont top{&sep.pattern, 0, nullptr};
+        View pre;
+        if constexpr (sizeof(C) == 1) { if (!sep.prefix_fits8) return npos; pre = View(sep.prefix8); }
+        else if constexpr (sizeof(C) == 2) { if (!sep.prefix_fits16) return npos; pre = View(sep.prefix16); }
+        else pre = View(sep.prefix32);
+        const std::size_t plen = pre.size();
+        auto try_at = [&](std::size_t i) {
+            if (sep.use_first && !sep.may_start(cp(d_[i + plen]))) return false;
+            std::size_t end;
+            if (!match(&top, i, span.e, end)) return false;
+            len = end - i;
+            return true;
+        };
+        if (indexable(pre)) {
+            // Walk the newline list (see newlines()).
+            for (auto it = nl_from(from); it != nl_.end(); ++it) {
+                const std::size_t i = *it;
+                if (i + sep.min_len > span.e) return npos;
+                if (std::equal(pre.begin() + 1, pre.end(), d_ + i + 1) && try_at(i)) return i;
+            }
+            return npos;
+        }
         for (std::size_t i = from; i + sep.min_len <= span.e; ++i) {
-            if (!sep.prefix32.empty()) {
+            if (plen) {
                 // Jump to the next occurrence of the literal prefix.
-                View pre;
-                if constexpr (sizeof(C) == 1) { if (!sep.prefix_fits8) return npos; pre = View(sep.prefix8); }
-                else if constexpr (sizeof(C) == 2) { if (!sep.prefix_fits16) return npos; pre = View(sep.prefix16); }
-                else pre = View(sep.prefix32);
-                View hay(d_ + i, span.e - i);
-                std::size_t r = hay.find(pre);
-                if (r == View::npos) return npos;
+                std::size_t r = find_text(d_ + i, span.e - i, pre);
+                if (r == npos) return npos;
                 i += r;
                 if (i + sep.min_len > span.e) return npos;
             }
-            std::size_t end;
-            if (match(&top, i, span.e, end)) { len = end - i; return i; }
+            if (try_at(i)) return i;
         }
         return npos;
     }
@@ -314,6 +451,17 @@ RecursiveSplitter::RecursiveSplitter(Options opts) : opts_(std::move(opts)) {
                     if (c > 0xFFFF) sep.prefix_fits16 = false;
                     sep.prefix8.push_back(static_cast<char>(static_cast<unsigned char>(c)));
                     sep.prefix16.push_back(static_cast<char16_t>(c));
+                }
+                std::vector<const CharClass*> firsts;
+                // min_len > prefix length is required so that the character
+                // after the prefix always exists when we look it up.
+                if (sep.min_len > sep.prefix32.size() &&
+                    first_classes(sep.pattern, sep.prefix32.size(), {}, firsts)) {
+                    sep.use_first = true;
+                    for (const CharClass* cc : firsts) sep.first_cc.push_back(*cc);
+                    for (char32_t c = 0; c < 256; ++c)
+                        for (const CharClass& cc : sep.first_cc)
+                            if (cc.match(c)) { sep.first8[c] = true; break; }
                 }
             }
         }

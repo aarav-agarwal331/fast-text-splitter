@@ -86,7 +86,7 @@ from fast_text_splitter.langchain import RecursiveCharacterTextSplitter
 splitter = RecursiveCharacterTextSplitter.from_language(Language.PYTHON, chunk_size=1000, chunk_overlap=200)
 ```
 
-On the Python standard library's own source (50 MB, Apple M5 Max) it's 3.0x faster on one thread at 1000/200 and 4.3x at 200/20, and 17 to 20x with `split_texts`. Code files are small, so per-call overhead matters more than on long prose. `python bench/bench.py --language python` reproduces it, and `tests/test_langchain_dropin.py` checks parity with Hypothesis for every fast-path language. Synthetic documents (`--language markdown|rst|vb6|latex --mb 5`, one thread, 1000/200 and 200/20): Markdown 4.2x and 7.9x, RST 4.0x and 7.9x, LaTeX 10.8x and 10.4x, VB6 1.2x and 2.5x (VB6's 14 regex separators are mostly lookahead patterns tried at every newline; still 8 to 17x with `split_texts`). All four used to fall back to LangChain.
+On the Python standard library's own source (50 MB, Apple M5 Max) it's 4.4x faster on one thread at 1000/200 and 5.1x at 200/20, and about 19x with `split_texts`. Code files are small, so per-call overhead matters more than on long prose. `python bench/bench.py --language python` reproduces it, and `tests/test_langchain_dropin.py` checks parity with Hypothesis for every fast-path language. Synthetic documents (`--language markdown|rst|vb6|latex --mb 5`, one thread, 1000/200 and 200/20): Markdown 8.1x and 11.0x, RST 7.4x and 10.8x, LaTeX 18.0x and 16.4x, VB6 2.8x and 5.8x (10 to 23x with `split_texts`; VB6 is lowest because LangChain's own `re.split` is already fast on its lookahead patterns). All four used to fall back to LangChain.
 
 ## How it works
 

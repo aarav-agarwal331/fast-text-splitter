@@ -126,6 +126,19 @@ struct Separator {
     std::u16string prefix16;
     std::string prefix8;
     bool prefix_fits8 = true, prefix_fits16 = true;
+    // Pattern: which characters can come right after the prefix (a superset,
+    // from the classes that can be first there). Most candidate positions in
+    // VB6 code ("\n" followed by indentation) fail this one table lookup
+    // instead of a walk through the matcher. Off if the rest can match "".
+    bool use_first = false;
+    bool first8[256] = {};
+    std::vector<CharClass> first_cc;  // for code points > 0xFF (copies, so moves are safe)
+    bool may_start(char32_t c) const {
+        if (c < 256) return first8[c];
+        for (const CharClass& cc : first_cc)
+            if (cc.match(c)) return true;
+        return false;
+    }
     // Length of one match of a Literal. Patterns vary per match.
     std::size_t size() const { return s32.size(); }
     // The "" separator: split into single characters, always the last resort.

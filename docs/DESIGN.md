@@ -72,14 +72,18 @@ The C++ side (`match` in `splitter.cpp`) is a backtracking matcher: at each choi
 - **The search never looks past the piece.** LangChain calls `re.split` on the substring it is splitting, so a lookahead or a `$` at the end of a piece can't see the text after it. Our spans point into the whole document, so every search is bounded by the span's end. A mutation test (letting lookaheads see the whole text) made 3 tests fail.
 - **Matches vary in length**, so `split_on` takes each match's length from the matcher instead of assuming a fixed separator size.
 
-For speed, the literal text every match starts with (`"\nElseIf"` for `"\nElseIf\s+"`) is found with `find()` first, and the matcher only runs there.
+For speed, the literal text every match starts with (`"\nElseIf"` for `"\nElseIf\s+"`) is found with `find()` first, and the matcher only runs there. Three more things made VB6 go from 1.2x to 2.8x (and 2.5x to 5.8x at 200/20), and sped up every other language too:
+
+- **First-character set.** For each pattern we collect the character classes that can match the first character after the literal prefix (lookaheads consume nothing, so they're skipped, which only widens the set) and keep a 256-entry table. Most VB6 newlines are followed by indentation or a comment, so they fail one table lookup instead of going into the matcher.
+- **A newline index.** VB6 has 14 separators, nearly all starting with `"\n"`, and `split_recursive` searches a piece for each of them in turn. So each piece was scanned up to 14 times. Now the first search builds a list of every `"\n"` position in the document, and every search for a `"\n"`-led separator (literal or pattern) walks that list instead. This also helped Python, Markdown and RST.
+- **memchr for 2- and 4-byte strings.** `std::u16string_view::find` checks one code unit at a time. A profile showed that loop as the hottest code on any text with a code point above U+00FF, because CPython then stores the whole string as UCS-2. `find_unit` runs `memchr` on the low byte and checks each hit for alignment and the full value. Text where that byte is common (Gurmukhi is U+0A00–U+0A7F, so its low bytes are often 0x0A, the byte for `"\n"`) would give a false hit at almost every character, so after 32 misses it falls back to the plain loop. `test_wide_strings_with_low_byte_twins` and `test_many_false_hits_then_separator` cover those cases, including a `"\n"` at exactly the point where it switches to the plain loop. A mutation test that starts the plain loop one unit too late fails them.
 
 Testing: besides the per-language Hypothesis test, `test_random_regexes_match_langchain` builds random small regexes from all supported pieces and compares against LangChain. Breaking lazy repeats, alternation order, or the span bound each makes the suite fail.
 
 ## 8. What's next (good issues to open yourself)
 
 - `from_tiktoken_encoder` support: token-length splitting is the other popular mode, and it currently falls back to LangChain.
-- VB6 is only 1.2–2.5x faster on one thread: its lookahead separators are tried at every newline. A first-character set per pattern (skip a newline unless the next character can start a match) would cut most of that.
+- VB6 at 1000/200 is still the slowest language (2.8x). The profile is now dominated by `memchr` and by building the output strings. Building the newline index with one vectorised pass, instead of one `memchr` call per line, is the next thing to try.
 - A SIMD search for the multi-character separators.
 
 ## The 2-minute video

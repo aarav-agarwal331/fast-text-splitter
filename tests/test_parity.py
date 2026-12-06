@@ -80,3 +80,34 @@ def test_bad_arguments():
         RecursiveSplitter(chunk_size=0, chunk_overlap=0)
     with pytest.raises(ValueError):
         RecursiveSplitter(keep_separator="middle")
+
+
+# Code points whose low byte equals a separator's code unit ("\n" = 0x0A,
+# " " = 0x20, "a" = 0x61): the 2- and 4-byte search scans bytes with memchr,
+# so these are false hits it must skip, aligned or not. Long runs of them
+# (Gurmukhi is U+0A00-U+0A7F) push it into its plain-loop fallback.
+LOW_BYTE_TWINS = ["ਊ", "ਠ", "《", "†", "੡", "\U0001f60a", "\U0001f620", "਀"]
+twin_texts = st.lists(st.sampled_from(list("ab \n\n") + LOW_BYTE_TWINS), max_size=400).map("".join)
+
+
+@settings(max_examples=N, deadline=None)
+@given(twin_texts, configs(), keeps,
+       st.lists(st.sampled_from(["\n\n", "\n", " ", "a", "ab", "ਊ", "\nਊ"]), min_size=1, max_size=4,
+                unique=True))
+def test_wide_strings_with_low_byte_twins(text, cfg, keep, seps):
+    size, overlap = cfg
+    seps = seps + [""]
+    assert fs_split(text, size, overlap, keep, seps=seps) == lc_split(text, size, overlap, keep, seps=seps)
+
+
+@pytest.mark.parametrize("filler", ["ਊ", "ਪ", "\U0001f60a"])
+def test_many_false_hits_then_separator(filler):
+    # Hundreds of false byte hits before the real "\n", in both widths.
+    text = (filler * 700 + "\n" + "x" * 50) * 3
+    for size in (40, 300, 2000):
+        assert fs_split(text, size, 0, True) == lc_split(text, size, 0, True)
+    # The "\n" right where the byte search gives up and the plain loop takes over.
+    for k in range(80):
+        text = filler * k + "\n" + "x" * 5 + "\n" + filler * 3
+        for size in (3, k + 2):
+            assert fs_split(text, size, 0, True) == lc_split(text, size, 0, True)
