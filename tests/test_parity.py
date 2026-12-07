@@ -111,3 +111,23 @@ def test_many_false_hits_then_separator(filler):
         text = filler * k + "\n" + "x" * 5 + "\n" + filler * 3
         for size in (3, k + 2):
             assert fs_split(text, size, 0, True) == lc_split(text, size, 0, True)
+
+
+@settings(max_examples=N, deadline=None)
+@given(texts, st.integers(-2, 2), st.integers(0, 5), keeps, st.booleans())
+def test_text_shorter_than_chunk_size(text, delta, overlap, keep, strip):
+    # Around len(text) == chunk_size, where the short-text shortcut starts and
+    # stops applying (only for kept separators, only when len < chunk_size).
+    size = max(1, len(text) + delta)
+    overlap = min(overlap, size)
+    assert fs_split(text, size, overlap, keep, strip) == lc_split(text, size, overlap, keep, strip)
+
+
+@pytest.mark.parametrize("text", ["", " ", "\n\n", " \t\xa0 ", "a", " a ", "\n\na\n\n\n\nb\n\n"])
+@pytest.mark.parametrize("keep", [True, False, "start", "end"])
+@pytest.mark.parametrize("strip", [True, False])
+def test_short_text_edge_cases(text, keep, strip):
+    for size in (len(text), len(text) + 1, 100):
+        if size == 0:
+            continue
+        assert fs_split(text, size, 0, keep, strip) == lc_split(text, size, 0, keep, strip)

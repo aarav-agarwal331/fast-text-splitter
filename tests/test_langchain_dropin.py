@@ -212,3 +212,19 @@ def test_from_language_matches_langchain(case):
     fast = FS.from_language(lang, **kw)
     assert fast._fast is not None
     assert fast.split_text(text) == LC.from_language(lang, **kw).split_text(text)
+
+
+@pytest.mark.parametrize("lang", list(Language))
+def test_from_language_short_texts(lang):
+    # Short code snippets take the short-text shortcut; they must still match.
+    try:
+        lc = LC.from_language(lang, chunk_size=200, chunk_overlap=20)
+    except ValueError:
+        pytest.skip("language not supported by LangChain")
+    fs = FS.from_language(lang, chunk_size=200, chunk_overlap=20)
+    snippets = ["", "  \n", "x = 1\n", "\nclass A:\n    pass\n\n\ndef f():\n    return 1\n",
+                "# Title\n\nSome text.\n\n## Sub\n\nMore.\n", "\\section{A}\ntext $x$\n",
+                "Public Sub Foo()\nEnd Sub\n" * 3]
+    for s in snippets:
+        for t in (s, s[:199], (s * 20)[:199], (s * 20)[:200], (s * 20)[:201]):
+            assert fs.split_text(t) == lc.split_text(t), (lang, t)

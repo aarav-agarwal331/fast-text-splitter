@@ -120,6 +120,17 @@ public:
     Run(const RecursiveSplitter& s, const C* data, std::size_t n) : s_(s), o_(s.opts_), d_(data), n_(n) {}
 
     std::vector<Chunk> go() {
+        // Short-text shortcut. When the separator is kept, the pieces of a
+        // split always concatenate back to the text, and if the text is
+        // shorter than chunk_size every piece is too, so LangChain merges
+        // them all into one chunk: the (stripped) text itself. Skipping the
+        // separator search matters for corpora of many small files.
+        // Not with keep_separator=False: there, pieces are re-joined with the
+        // separator and empty pieces are dropped, which can change the text.
+        if (o_.keep != KeepSeparator::None && n_ < o_.chunk_size) {
+            emit_span(Span{0, n_});
+            return std::move(out_);
+        }
         split_recursive(Span{0, n_}, 0);
         return std::move(out_);
     }
