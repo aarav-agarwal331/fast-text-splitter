@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Less overhead for texts just over `chunk_size`. The runs of short pieces are merged in place instead of being copied to a second list, the first match of the chosen separator is reused instead of being searched for again, and the newline index reserves its memory up front. With 1000/200: a 1,100-character text takes ~430 ns instead of ~515 ns, 3,000 characters ~835 ns instead of ~965 ns (about 15% faster). Output unchanged.
 - Short texts skip the separator search. With `keep_separator` on (the default), a text shorter than `chunk_size` always comes back as one chunk, the stripped text, so the core now returns that directly. A 500-character text takes about 175 ns instead of 715 ns; on a corpus of small Python files `from_language` goes from 3.1x to 3.7x faster than LangChain, and default separators from 6.4x to 7.4x. With `keep_separator=False` the old path is kept, because re-joining can change the text there. New parity tests around `len(text) == chunk_size`.
 - Faster regex and newline separators: a first-character table per pattern, a per-document index of newline positions shared by every `"\n"`-led separator, and a `memchr`-based search for strings stored as UCS-2/UCS-4. VB6 goes from 1.2x to 2.8x faster than LangChain on one thread (2.5x to 5.8x at 200/20). Python source goes from 3.0x to 4.4x, Markdown from 4.2x to 8.1x and RST from 4.0x to 7.4x. Output unchanged (same Hypothesis parity tests, plus new ones for wide strings).
 

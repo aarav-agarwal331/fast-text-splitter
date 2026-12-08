@@ -159,6 +159,8 @@ private:
     const std::vector<std::uint32_t>& newlines() const {
         if (!nl_built_) {
             nl_built_ = true;
+            // Rough guess (one line per ~40 characters) to avoid most regrowth.
+            nl_.reserve(n_ / 40 + 16);
             for (std::size_t i = 0;; ++i) {
                 std::size_t r = find_unit(d_ + i, n_ - i, C('\n'));
                 if (r == npos) break;
@@ -301,7 +303,10 @@ private:
     //   End  : [p0 sep] [p1 sep] [p2]
     // Like re.split, the search for the next match starts where the last
     // match ended (matches never overlap; their length can vary).
-    std::vector<Span> split_on(const Span& span, const Separator& sep) const {
+    // `hit`/`len`: the first match, if the caller already found it (npos:
+    // search for it here).
+    std::vector<Span> split_on(const Span& span, const Separator& sep,
+                               std::size_t hit = npos, std::size_t len = 0) const {
         std::vector<Span> out;
         auto push = [&](std::size_t b, std::size_t e) {
             if (e > b) out.push_back(Span{b, e});  // LangChain drops empty pieces
@@ -319,8 +324,8 @@ private:
             for (std::size_t i = span.b; i < span.e; ++i) out.push_back(Span{i, i + 1});
             return out;
         }
-        std::size_t pos = span.b, len = 0;
-        std::size_t hit = find(span, sep, pos, len);
+        std::size_t pos = span.b;
+        if (hit == npos) hit = find(span, sep, pos, len);
         if (o_.keep == KeepSeparator::Start) {
             push(span.b, hit == npos ? span.e : hit);
             while (hit != npos) {
@@ -346,35 +351,45 @@ private:
     void split_recursive(const Span& text, std::size_t first) {
         const auto& seps = s_.seps_;
         std::size_t chosen = seps.size() - 1, next = seps.size();
+        // The first match of the chosen separator, reused by split_on.
+        std::size_t hit = npos, hit_len = 0;
         for (std::size_t i = first; i < seps.size(); ++i) {
             if (seps[i].is_empty()) { chosen = i; break; }
             // "$" matches every text, so re.search always finds it.
             if (seps[i].kind == SepKind::AtEnd) { chosen = i; next = i + 1; break; }
             std::size_t len;
-            if (fits(seps[i]) && find(text, seps[i], text.b, len) != npos) { chosen = i; next = i + 1; break; }
+            if (fits(seps[i]) && (hit = find(text, seps[i], text.b, len)) != npos) {
+                chosen = i; next = i + 1; hit_len = len; break;
+            }
         }
         const Separator& sep = seps[chosen];
         const std::size_t join_len = o_.keep == KeepSeparator::None ? sep.join.size() : 0;
 
-        std::vector<Span> splits = split_on(text, sep);
-        std::vector<Span> good;
-        for (const Span& s : splits) {
-            if (s.size() < o_.chunk_size) { good.push_back(s); continue; }
-            if (!good.empty()) { merge(good, sep, join_len); good.clear(); }
+        const std::vector<Span> splits = split_on(text, sep, hit, hit_len);
+        // LangChain collects the pieces shorter than chunk_size in a list
+        // ("good splits") and merges it when a long piece comes. Those pieces
+        // are always a run of consecutive splits, so we merge the run
+        // [good, k) in place instead of copying it.
+        std::size_t good = 0;
+        for (std::size_t k = 0; k < splits.size(); ++k) {
+            const Span& s = splits[k];
+            if (s.size() < o_.chunk_size) continue;
+            if (k > good) merge(splits.data() + good, k - good, sep, join_len);
+            good = k + 1;
             // Out of separators: LangChain appends the piece as-is, without
             // strip(). (Hypothesis found this one: text=" ", chunk_size=1.)
             if (next >= seps.size()) { Chunk c; c.span = s; out_.push_back(std::move(c)); }
             else split_recursive(s, next);
         }
-        if (!good.empty()) merge(good, sep, join_len);
+        if (splits.size() > good) merge(splits.data() + good, splits.size() - good, sep, join_len);
     }
 
     // TextSplitter._merge_splits. The Python version pops from the front of a
     // list, which is O(n) per pop. Here the window is just two indices.
-    void merge(const std::vector<Span>& sp, const Separator& sep, std::size_t sep_len) {
+    void merge(const Span* sp, std::size_t count, const Separator& sep, std::size_t sep_len) {
         const std::size_t size = o_.chunk_size, overlap = o_.chunk_overlap;
         std::size_t start = 0, end = 0, total = 0;
-        for (std::size_t k = 0; k < sp.size(); ++k) {
+        for (std::size_t k = 0; k < count; ++k) {
             const std::size_t len = sp[k].size();
             if (total + len + (end > start ? sep_len : 0) > size && end > start) {
                 emit_joined(sp, start, end, sep, sep_len);
@@ -389,7 +404,7 @@ private:
         if (end > start) emit_joined(sp, start, end, sep, sep_len);
     }
 
-    void emit_joined(const std::vector<Span>& sp, std::size_t a, std::size_t b,
+    void emit_joined(const Span* sp, std::size_t a, std::size_t b,
                      const Separator& sep, std::size_t sep_len) {
         // Fast path: the pieces sit next to each other in the input (with
         // exactly one separator between them if we drop separators), so the
