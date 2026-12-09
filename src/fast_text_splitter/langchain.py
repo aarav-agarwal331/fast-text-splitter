@@ -10,10 +10,13 @@ and only replace split_text, the hot loop.
 
 from __future__ import annotations
 
+import copy
 import re
 from typing import Any
 
 from langchain_text_splitters import RecursiveCharacterTextSplitter as _LC
+
+from langchain_core.documents import Document
 
 from ._core import RecursiveSplitter
 
@@ -163,6 +166,20 @@ def _is_plain(pattern: str) -> bool:
     return _regex_literal(pattern) == pattern
 
 
+# Metadata made only of these is copied with dict() instead of deepcopy: the
+# result is the same (a new dict holding the same immutable values) and it is
+# ~7x cheaper, which matters because LangChain copies it once per chunk.
+_ATOMS = frozenset((str, int, float, bool, type(None)))
+
+
+def _metadata_copier(metadata: Any) -> Any:
+    if type(metadata) is dict and all(
+        type(k) in _ATOMS and type(v) in _ATOMS for k, v in metadata.items()
+    ):
+        return dict
+    return copy.deepcopy
+
+
 class RecursiveCharacterTextSplitter(_LC):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -198,6 +215,34 @@ class RecursiveCharacterTextSplitter(_LC):
         if self._fast is None:
             return super().split_text(text)
         return self._fast.split_text(text)
+
+    def create_documents(
+        self, texts: list[str], metadatas: list[dict[Any, Any]] | None = None
+    ) -> list[Document]:
+        """Same as LangChain's create_documents (and so split_documents), but
+        all texts are split in one parallel call and simple metadata is copied
+        without deepcopy. Same Documents, same start_index."""
+        if self._fast is None or type(self).split_text is not RecursiveCharacterTextSplitter.split_text:
+            return super().create_documents(texts, metadatas)
+        metadatas_ = metadatas or [{}] * len(texts)
+        all_chunks = self._fast.split_texts(list(texts), 0)
+        documents = []
+        add_start_index = self._add_start_index
+        overlap = self._chunk_overlap
+        for i, (text, chunks) in enumerate(zip(texts, all_chunks)):
+            meta = metadatas_[i]  # indexed like LangChain: too few metadatas raise IndexError
+            copier = _metadata_copier(meta)
+            index = 0
+            previous_chunk_len = 0
+            for chunk in chunks:
+                metadata = copier(meta)
+                if add_start_index:
+                    offset = index + previous_chunk_len - overlap
+                    index = text.find(chunk, max(0, offset))
+                    metadata["start_index"] = index
+                    previous_chunk_len = len(chunk)
+                documents.append(Document(page_content=chunk, metadata=metadata))
+        return documents
 
     def split_texts(self, texts: list[str], threads: int = 0) -> list[list[str]]:
         """Split many texts in parallel on all CPU cores."""

@@ -228,3 +228,92 @@ def test_from_language_short_texts(lang):
     for s in snippets:
         for t in (s, s[:199], (s * 20)[:199], (s * 20)[:200], (s * 20)[:201]):
             assert fs.split_text(t) == lc.split_text(t), (lang, t)
+
+
+# --- create_documents / split_documents fast path -----------------------------
+
+from langchain_core.documents import Document
+
+from fast_text_splitter.langchain import _metadata_copier
+
+
+def _docs(ds):
+    return [(d.page_content, d.metadata) for d in ds]
+
+
+@pytest.mark.parametrize("start_index", [False, True])
+@pytest.mark.parametrize("keep", [True, False, "start", "end"])
+def test_create_documents_matches_langchain(start_index, keep):
+    texts = [TEXT, "", "short", TEXT[::-1], "aaaa " * 200, "x" * 500]
+    metas = [{"src": i, "ok": True, "score": 0.5, "none": None} for i in range(len(texts))]
+    kw = dict(chunk_size=60, chunk_overlap=20, add_start_index=start_index, keep_separator=keep)
+    assert _docs(FS(**kw).create_documents(texts, metas)) == _docs(LC(**kw).create_documents(texts, metas))
+    assert _docs(FS(**kw).create_documents(texts)) == _docs(LC(**kw).create_documents(texts))
+
+
+def test_split_documents_from_language_matches_langchain():
+    code = "def f():\n    return 1\n\n\nclass A:\n    def g(self):\n        pass\n" * 40
+    docs = [Document(page_content=code, metadata={"path": "a.py"}),
+            Document(page_content=code[:300], metadata={"path": "b.py"})]
+    kw = dict(chunk_size=120, chunk_overlap=30, add_start_index=True)
+    fs = FS.from_language(Language.PYTHON, **kw)
+    assert fs._fast is not None
+    assert _docs(fs.split_documents(docs)) == _docs(LC.from_language(Language.PYTHON, **kw).split_documents(docs))
+
+
+def test_create_documents_metadata_is_copied_per_chunk():
+    flat = {"src": "x"}
+    nested = {"src": "x", "tags": ["a"], "inner": {"k": 1}}
+    docs = FS(chunk_size=40, chunk_overlap=0).create_documents([TEXT, TEXT], [flat, nested])
+    first, last = docs[0], docs[-1]
+    first.metadata["src"] = "changed"
+    last.metadata["tags"].append("b")
+    last.metadata["inner"]["k"] = 2
+    assert flat == {"src": "x"}
+    assert nested == {"src": "x", "tags": ["a"], "inner": {"k": 1}}
+    others = [d for d in docs if d is not first and d is not last]
+    assert all(d.metadata["src"] == "x" for d in others)
+    assert all(d.metadata.get("tags", ["a"]) == ["a"] for d in others)
+
+
+def test_metadata_copier_only_shortcuts_plain_flat_dicts():
+    class D(dict):
+        pass
+
+    class S(str):
+        pass
+
+    assert _metadata_copier({"a": 1, "b": "x", 3: None, "f": 1.5, "t": False}) is dict
+    for meta in ({"a": [1]}, {"a": {"b": 1}}, {"a": (1,)}, D(a=1), {"a": S("x")}, {S("k"): 1}):
+        assert _metadata_copier(meta) is not dict
+
+
+def test_create_documents_too_few_metadatas_raises_like_langchain():
+    kw = dict(chunk_size=60, chunk_overlap=0)
+    with pytest.raises(IndexError):
+        LC(**kw).create_documents([TEXT, TEXT], [{"a": 1}])
+    with pytest.raises(IndexError):
+        FS(**kw).create_documents([TEXT, TEXT], [{"a": 1}])
+
+
+def test_create_documents_respects_split_text_override():
+    class Upper(FS):
+        def split_text(self, text):
+            return [c.upper() for c in super().split_text(text)]
+
+    docs = Upper(chunk_size=60, chunk_overlap=0).create_documents([TEXT])
+    assert docs and all(d.page_content == d.page_content.upper() for d in docs)
+
+
+@settings(max_examples=300, deadline=None)
+@given(
+    texts=st.lists(st.text(alphabet=st.sampled_from(list("ab \n.é検")), max_size=300), max_size=5),
+    chunk_size=st.integers(5, 80),
+    overlap_frac=st.floats(0, 0.9),
+    keep=st.sampled_from([True, False, "start", "end"]),
+)
+def test_create_documents_fuzz(texts, chunk_size, overlap_frac, keep):
+    kw = dict(chunk_size=chunk_size, chunk_overlap=int(chunk_size * overlap_frac),
+              add_start_index=True, keep_separator=keep)
+    metas = [{"i": i} for i in range(len(texts))]
+    assert _docs(FS(**kw).create_documents(texts, metas)) == _docs(LC(**kw).create_documents(texts, metas))
