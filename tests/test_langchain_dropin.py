@@ -317,3 +317,54 @@ def test_create_documents_fuzz(texts, chunk_size, overlap_frac, keep):
               add_start_index=True, keep_separator=keep)
     metas = [{"i": i} for i in range(len(texts))]
     assert _docs(FS(**kw).create_documents(texts, metas)) == _docs(LC(**kw).create_documents(texts, metas))
+
+
+def _py_start_indexes(text, chunks, overlap):
+    out, index, prev = [], 0, 0
+    for chunk in chunks:
+        index = text.find(chunk, max(0, index + prev - overlap))
+        out.append(index)
+        prev = len(chunk)
+    return out
+
+
+@settings(max_examples=400, deadline=None)
+@given(
+    texts=st.lists(st.text(alphabet=st.sampled_from(list("aab  \n.é検😀")), max_size=400), max_size=6),
+    chunk_size=st.integers(3, 60),
+    overlap_frac=st.floats(0, 0.95),
+    keep=st.sampled_from([True, False, "start", "end"]),
+    strip=st.booleans(),
+)
+def test_cpp_start_index_matches_text_find(texts, chunk_size, overlap_frac, keep, strip):
+    # Repetitive alphabet on purpose: chunks often also occur before the place
+    # they were cut from, where find() must return the earlier match.
+    fs = FS(chunk_size=chunk_size, chunk_overlap=int(chunk_size * overlap_frac),
+            keep_separator=keep, strip_whitespace=strip)
+    got = fs._fast.split_texts_with_start_index(texts, 2)
+    assert [c for c, _ in got] == fs._fast.split_texts(texts, 2)
+    for text, (chunks, starts) in zip(texts, got):
+        assert starts == _py_start_indexes(text, chunks, fs._chunk_overlap)
+
+
+def test_cpp_start_index_not_found_is_minus_one():
+    # keep_separator=False with a regex separator re-joins with the raw
+    # pattern, so the chunk is not in the text and find() gives -1.
+    kw = dict(chunk_size=12, chunk_overlap=0, separators=[r"\.", " "],
+              is_separator_regex=True, keep_separator=False, add_start_index=True)
+    text = "aaaa.bbbb.cccc.dddd.eeee"
+    fs = FS(**kw)
+    assert fs._fast is not None
+    docs = _docs(fs.create_documents([text]))
+    assert docs == _docs(LC(**kw).create_documents([text]))
+    assert [m["start_index"] for _, m in docs] == [-1, -1, 20]
+
+
+def test_start_index_finds_earlier_repeat_like_langchain():
+    # Found by fuzzing: with repetitive text the chunk also occurs before the
+    # place it was cut from, and LangChain's text.find returns that earlier
+    # match (38 vs 36 here). Returning the cut position would be wrong.
+    text = "a a a a a a a a a aba a a a aaa a aba a a a a a a a a a a a a a a a a a a a "
+    kw = dict(chunk_size=20, chunk_overlap=16, add_start_index=True, keep_separator=False,
+              strip_whitespace=False, separators=["\n", " ", ""])
+    assert _docs(FS(**kw).create_documents([text])) == _docs(LC(**kw).create_documents([text]))

@@ -225,22 +225,22 @@ class RecursiveCharacterTextSplitter(_LC):
         if self._fast is None or type(self).split_text is not RecursiveCharacterTextSplitter.split_text:
             return super().create_documents(texts, metadatas)
         metadatas_ = metadatas or [{}] * len(texts)
-        all_chunks = self._fast.split_texts(list(texts), 0)
         documents = []
-        add_start_index = self._add_start_index
-        overlap = self._chunk_overlap
-        for i, (text, chunks) in enumerate(zip(texts, all_chunks)):
-            meta = metadatas_[i]  # indexed like LangChain: too few metadatas raise IndexError
+        if not self._add_start_index:
+            for i, chunks in enumerate(self._fast.split_texts(list(texts), 0)):
+                meta = metadatas_[i]  # indexed like LangChain: too few metadatas raise IndexError
+                copier = _metadata_copier(meta)
+                for chunk in chunks:
+                    documents.append(Document(page_content=chunk, metadata=copier(meta)))
+            return documents
+        # start_index is computed in C++ with LangChain's exact rule:
+        # text.find(chunk, max(0, index + previous_chunk_len - chunk_overlap)).
+        for i, (chunks, starts) in enumerate(self._fast.split_texts_with_start_index(list(texts), 0)):
+            meta = metadatas_[i]
             copier = _metadata_copier(meta)
-            index = 0
-            previous_chunk_len = 0
-            for chunk in chunks:
+            for chunk, start in zip(chunks, starts):
                 metadata = copier(meta)
-                if add_start_index:
-                    offset = index + previous_chunk_len - overlap
-                    index = text.find(chunk, max(0, offset))
-                    metadata["start_index"] = index
-                    previous_chunk_len = len(chunk)
+                metadata["start_index"] = start
                 documents.append(Document(page_content=chunk, metadata=metadata))
         return documents
 

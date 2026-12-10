@@ -125,6 +125,106 @@ py::list to_python(const RawStr& src, const std::vector<Chunk>& chunks) {
     return out;
 }
 
+
+// Python's text.find(chunk, from) for a chunk we produced from `src`, in code
+// points. -1 when not found. Used for add_start_index, so the offsets match
+// LangChain's exactly, including the cases where the chunk also occurs earlier
+// than where it was cut from (find returns the first match at or after `from`).
+template <class H, class N>
+long long find_in(const H* hay, std::size_t hay_len, const N* needle, std::size_t n,
+                  std::size_t from, std::size_t limit) {
+    // Search starting positions [from, limit]; limit is clamped by the caller.
+    if (n == 0) return from <= hay_len ? static_cast<long long>(from) : -1;
+    if (n > hay_len || from > hay_len - n) return -1;
+    limit = std::min(limit, hay_len - n);
+    const N first = needle[0];
+    for (std::size_t i = from; i <= limit; ++i) {
+        if (hay[i] != first) continue;
+        std::size_t k = 1;
+        while (k < n && hay[i + k] == needle[k]) ++k;
+        if (k == n) return static_cast<long long>(i);
+    }
+    return -1;
+}
+
+template <class H>
+long long find_chunk_t(const H* hay, std::size_t hay_len, const Chunk& c, std::size_t from) {
+    if (c.owned)
+        return find_in(hay, hay_len, c.text.data(), c.text.size(), from, hay_len);
+    // The chunk is hay[b, e). If it was cut at or after `from`, the first match
+    // can't be later than b, so only starts in [from, b] need checking.
+    std::size_t limit = c.span.b >= from ? c.span.b : hay_len;
+    return find_in(hay, hay_len, hay + c.span.b, c.span.size(), from, limit);
+}
+
+long long find_chunk(const RawStr& src, const Chunk& c, std::size_t from) {
+    switch (src.kind) {
+        case PyUnicode_1BYTE_KIND:
+            return find_chunk_t(static_cast<const Py_UCS1*>(src.data), src.length, c, from);
+        case PyUnicode_2BYTE_KIND:
+            return find_chunk_t(static_cast<const Py_UCS2*>(src.data), src.length, c, from);
+        default:
+            return find_chunk_t(static_cast<const Py_UCS4*>(src.data), src.length, c, from);
+    }
+}
+
+// LangChain's create_documents loop for start_index:
+//   offset = index + previous_chunk_len - chunk_overlap
+//   index = text.find(chunk, max(0, offset))
+std::vector<long long> start_indexes(const RawStr& src, const std::vector<Chunk>& chunks,
+                                     std::size_t overlap) {
+    std::vector<long long> out;
+    out.reserve(chunks.size());
+    long long index = 0, previous_len = 0;
+    for (const Chunk& c : chunks) {
+        long long offset = index + previous_len - static_cast<long long>(overlap);
+        std::size_t from = offset > 0 ? static_cast<std::size_t>(offset) : 0;
+        index = find_chunk(src, c, from);
+        out.push_back(index);
+        previous_len = static_cast<long long>(c.owned ? c.text.size() : c.span.size());
+    }
+    return out;
+}
+
+py::list split_many(const RecursiveSplitter& self, const py::list& texts, unsigned threads,
+                    bool with_index) {
+    // Collect raw views while holding the GIL. `texts` keeps the str objects
+    // alive for the whole call.
+    std::vector<RawStr> raws;
+    raws.reserve(texts.size());
+    for (auto t : texts) raws.push_back(raw(t.ptr()));
+
+    std::vector<std::vector<Chunk>> results(raws.size());
+    std::vector<std::vector<long long>> starts(with_index ? raws.size() : 0);
+    const std::size_t overlap = self.options().chunk_overlap;
+    {
+        py::gil_scoped_release release;
+        if (threads == 0) threads = std::max(1u, std::thread::hardware_concurrency());
+        threads = static_cast<unsigned>(std::min<std::size_t>(threads, std::max<std::size_t>(1, raws.size())));
+        // Shared counter: each worker grabs the next document. Documents
+        // differ a lot in size, so this balances better than fixed slices.
+        std::atomic<std::size_t> next{0};
+        auto worker = [&] {
+            for (std::size_t i; (i = next.fetch_add(1)) < raws.size();) {
+                results[i] = self.split(raws[i].kind, raws[i].data, raws[i].length);
+                if (with_index) starts[i] = start_indexes(raws[i], results[i], overlap);
+            }
+        };
+        std::vector<std::thread> pool;
+        for (unsigned t = 1; t < threads; ++t) pool.emplace_back(worker);
+        worker();
+        for (auto& th : pool) th.join();
+    }
+    py::list out(raws.size());
+    for (std::size_t i = 0; i < raws.size(); ++i) {
+        if (with_index)
+            out[i] = py::make_tuple(to_python(raws[i], results[i]), py::cast(starts[i]));
+        else
+            out[i] = to_python(raws[i], results[i]);
+    }
+    return out;
+}
+
 }  // namespace
 
 PYBIND11_MODULE(_core, m) {
@@ -167,37 +267,19 @@ PYBIND11_MODULE(_core, m) {
 
         .def("split_texts",
              [](const RecursiveSplitter& self, const py::list& texts, unsigned threads) {
-                 // Collect raw views while holding the GIL. `texts` keeps the
-                 // str objects alive for the whole call.
-                 std::vector<RawStr> raws;
-                 raws.reserve(texts.size());
-                 for (auto t : texts) raws.push_back(raw(t.ptr()));
-
-                 std::vector<std::vector<Chunk>> results(raws.size());
-                 {
-                     py::gil_scoped_release release;
-                     if (threads == 0) threads = std::max(1u, std::thread::hardware_concurrency());
-                     threads = static_cast<unsigned>(std::min<std::size_t>(threads, std::max<std::size_t>(1, raws.size())));
-                     // Shared counter: each worker grabs the next document.
-                     // Documents differ a lot in size, so this balances better
-                     // than giving each thread a fixed slice.
-                     std::atomic<std::size_t> next{0};
-                     auto worker = [&] {
-                         for (std::size_t i; (i = next.fetch_add(1)) < raws.size();)
-                             results[i] = self.split(raws[i].kind, raws[i].data, raws[i].length);
-                     };
-                     std::vector<std::thread> pool;
-                     for (unsigned t = 1; t < threads; ++t) pool.emplace_back(worker);
-                     worker();
-                     for (auto& th : pool) th.join();
-                 }
-                 py::list out(raws.size());
-                 for (std::size_t i = 0; i < raws.size(); ++i)
-                     out[i] = to_python(raws[i], results[i]);
-                 return out;
+                 return split_many(self, texts, threads, false);
              },
              py::arg("texts"), py::arg("threads") = 0,
              "Split many texts in parallel. threads=0 uses every core.")
+
+        .def("split_texts_with_start_index",
+             [](const RecursiveSplitter& self, const py::list& texts, unsigned threads) {
+                 return split_many(self, texts, threads, true);
+             },
+             py::arg("texts"), py::arg("threads") = 0,
+             "Like split_texts, but returns (chunks, start_indexes) per text, with the "
+             "same offsets as LangChain's add_start_index (text.find from index + "
+             "previous chunk length - chunk_overlap; -1 when not found).")
 
         .def_property_readonly("chunk_size", [](const RecursiveSplitter& s) { return s.options().chunk_size; })
         .def_property_readonly("chunk_overlap", [](const RecursiveSplitter& s) { return s.options().chunk_overlap; });

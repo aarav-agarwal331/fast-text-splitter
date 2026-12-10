@@ -54,7 +54,7 @@ Python's Global Interpreter Lock lets only one thread run Python code at a time.
 
 - `split_text` lets other Python threads keep working during a long split.
 - `split_texts` runs a pool of C++ threads over a list of documents. Each thread grabs the next document from a shared atomic counter, which balances better than fixed slices because documents vary a lot in length.
-- `split_documents` and `create_documents` go through the same pool: LangChain's version calls `split_text` once per document, ours splits the whole list in one `split_texts` call and then builds the `Document`s with LangChain's exact loop (metadata copy, `start_index` via `text.find`). After that change, splitting is the smallest part of `split_documents`; per-chunk `Document` construction and `text.find` dominate.
+- `split_documents` and `create_documents` go through the same pool: LangChain's version calls `split_text` once per document, ours splits the whole list in one `split_texts` call and then builds the `Document`s with LangChain's exact loop. With `add_start_index`, each worker also computes the offsets right after splitting a text (`split_texts_with_start_index`), using `text.find`'s rule: the first occurrence at or after `max(0, index + previous_chunk_len - chunk_overlap)`. When the chunk is a slice cut at position `b` at or after that offset, the answer can't be later than `b`, so only starts in `[offset, b]` are compared. It can be earlier than `b` on repetitive text, which is why we search instead of returning `b`. After that change, splitting is the smallest part of `split_documents`; per-chunk `Document` construction and `text.find` dominate.
 
 Why this is safe: Python strings are immutable, and the list argument holds a reference to every string. So the raw buffers can't change or be freed while the threads read them. All Python objects are created after the GIL is re-acquired.
 
@@ -90,7 +90,6 @@ Testing: besides the per-language Hypothesis test, `test_random_regexes_match_la
 - `from_tiktoken_encoder` support: token-length splitting is the other popular mode, and it currently falls back to LangChain.
 - VB6 at 1000/200 is still the slowest language (2.8x). The profile is now dominated by `memchr` and by building the output strings. Building the newline index with one vectorised pass, instead of one `memchr` call per line, is the next thing to try.
 - A SIMD search for the multi-character separators.
-- `add_start_index=True`: compute each chunk's offset in C++ with the same "first occurrence at or after `offset`" rule as LangChain's `text.find`. That is ~75% of `split_documents` time with start indexes on.
 
 ## The 2-minute video
 
