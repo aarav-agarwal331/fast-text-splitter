@@ -85,9 +85,11 @@ For speed, the literal text every match starts with (`"\nElseIf"` for `"\nElseIf
 
 Testing: besides the per-language Hypothesis test, `test_random_regexes_match_langchain` builds random small regexes from all supported pieces and compares against LangChain. Breaking lazy repeats, alternation order, or the span bound each makes the suite fail.
 
+**Token counting (`from_tiktoken_encoder`, `from_huggingface_tokenizer`).** The split stays LangChain's own Python code, because the C++ core counts characters. Profiling showed nearly all the time is spent inside the tokenizer, and that LangChain tokenizes the same strings about three times: each piece once when deciding whether to split it further, again in `_merge_splits`, and every word or sentence again inside each larger piece that had to be split (5.3 MB tokenized for a 1.8 MB corpus at 256/32). The drop-in class now wraps exactly those two helpers' length functions (recognised by module and `__qualname__`) in `_MemoLength`, a per-call dict from string to count, cleared when `split_text` returns. A tokenizer is a pure function, so the counts and the order in which each string is first counted are unchanged, and so is the point where an error (a disallowed special token) is raised. Any other `length_function` is left alone, because nothing says it is pure. 2.5–2.7x on prose at 256/32 and 1000/200 with `cl100k_base`. Tests use a fake tokenizer dressed as LangChain's helper, so CI needs neither tiktoken nor a download; a 30k-case local fuzz with real tiktoken (cl100k_base and gpt2, special tokens allowed and not, `add_start_index`, Python separators) had 0 mismatches. Mutation checks: keying the cache by length, or not clearing it, each fails the suite.
+
 ## 8. What's next (good issues to open yourself)
 
-- `from_tiktoken_encoder` support: token-length splitting is the other popular mode, and it currently falls back to LangChain.
+- Token counting beyond the memo (see below): count tokens in C++ for tiktoken's encodings, or run token-mode `split_texts` in parallel (tiktoken releases the GIL while encoding).
 - VB6 at 1000/200 is still the slowest language (2.8x). The profile is now dominated by `memchr` and by building the output strings. Building the newline index with one vectorised pass, instead of one `memchr` call per line, is the next thing to try.
 - A SIMD search for the multi-character separators.
 

@@ -71,9 +71,10 @@ That's the point of the project, so it's tested hard. `tests/test_parity.py` use
 | `from_language(...)`, all 27 of LangChain's languages | yes (see below) |
 | `is_separator_regex=True` with escapes, `.`, `[...]`, `\s`, repeats of one character (`+`, `*?`, `{1,6}`), `(?:a\|b)`, lookaheads, `$` | yes |
 | `is_separator_regex=True` with anything else (`\w`, `\b`, `^`, lookbehinds, capturing or repeated groups, flags) | falls back to LangChain automatically |
-| custom `length_function` (e.g. token counting) | falls back to LangChain automatically |
+| `from_tiktoken_encoder(...)` / `from_huggingface_tokenizer(...)` | LangChain's algorithm, but each piece is tokenized once instead of ~3 times: about 2.5x faster |
+| any other custom `length_function` | falls back to LangChain automatically |
 
-The fallback means the drop-in class is never wrong, just not faster in those two cases.
+The fallback means the drop-in class is never wrong, just not faster in those cases.
 
 ### Splitting code
 

@@ -172,6 +172,48 @@ def _is_plain(pattern: str) -> bool:
 _ATOMS = frozenset((str, int, float, bool, type(None)))
 
 
+# Token-counting length functions made by LangChain's own helpers
+# (from_tiktoken_encoder, from_huggingface_tokenizer). They are pure: the same
+# string always has the same token count.
+_TOKEN_LENGTH_FUNCTIONS = frozenset((
+    "TextSplitter._tiktoken_length_function.<locals>._tiktoken_encoder",
+    "TextSplitter.from_tiktoken_encoder.<locals>._tiktoken_encoder",
+    "TextSplitter.from_huggingface_tokenizer.<locals>._huggingface_tokenizer_length",
+))
+
+
+def _is_token_length_function(fn: Any) -> bool:
+    return (getattr(fn, "__module__", None) == "langchain_text_splitters.base"
+            and getattr(fn, "__qualname__", None) in _TOKEN_LENGTH_FUNCTIONS)
+
+
+class _MemoLength:
+    """Remembers token counts for the duration of one split_text call.
+
+    LangChain's recursive split measures most of the text about three times:
+    each piece once when it decides whether to split it further, again in
+    _merge_splits, and words or sentences again inside every larger piece that
+    had to be split. With a tokenizer that is nearly all of the run time.
+    Counting each distinct string once gives the same numbers, in the same
+    order of first use (so an error, e.g. a disallowed special token, is raised
+    at the same point).
+    """
+
+    __slots__ = ("fn", "cache")
+
+    def __init__(self, fn: Any) -> None:
+        self.fn = fn
+        self.cache: dict[str, int] = {}
+
+    def __call__(self, text: str) -> int:
+        cache = self.cache
+        try:
+            return cache[text]
+        except KeyError:
+            n = cache[text] = self.fn(text)
+            return n
+
+
 def _metadata_copier(metadata: Any) -> Any:
     if type(metadata) is dict and all(
         type(k) in _ATOMS and type(v) in _ATOMS for k, v in metadata.items()
@@ -188,7 +230,12 @@ class RecursiveCharacterTextSplitter(_LC):
         # from_language preset). Anything else (other regexes, token counting)
         # falls back to LangChain.
         self._fast = None
+        self._memo = None
         if self._length_function is not len:
+            # Token counting stays in Python (LangChain's algorithm), but each
+            # distinct piece is counted only once per call.
+            if _is_token_length_function(self._length_function):
+                self._memo = self._length_function = _MemoLength(self._length_function)
             return
         separators = list(self._separators)
         joins = patterns = None
@@ -213,7 +260,15 @@ class RecursiveCharacterTextSplitter(_LC):
 
     def split_text(self, text: str) -> list[str]:
         if self._fast is None:
-            return super().split_text(text)
+            memo = self._memo
+            if memo is None:
+                return super().split_text(text)
+            try:
+                return super().split_text(text)
+            finally:
+                # Don't keep the text alive. If another thread is splitting with
+                # the same splitter, it just counts a few pieces again.
+                memo.cache.clear()
         return self._fast.split_text(text)
 
     def create_documents(
@@ -247,7 +302,7 @@ class RecursiveCharacterTextSplitter(_LC):
     def split_texts(self, texts: list[str], threads: int = 0) -> list[list[str]]:
         """Split many texts in parallel on all CPU cores."""
         if self._fast is None:
-            return [super(RecursiveCharacterTextSplitter, self).split_text(t) for t in texts]
+            return [RecursiveCharacterTextSplitter.split_text(self, t) for t in texts]
         return self._fast.split_texts(texts, threads)
 
 

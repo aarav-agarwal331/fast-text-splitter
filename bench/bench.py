@@ -4,6 +4,8 @@
     python bench/bench.py --mb 50    # bigger corpus
     python bench/bench.py --language python   # code splitting via from_language
     python bench/bench.py --language markdown # also rst, vb6, latex (synthetic)
+    python bench/bench.py --tiktoken cl100k_base --chunk-size 256 --overlap 32 --mb 5
+                                              # token counting (needs tiktoken)
 
 Corpus: paragraphs of varied-length sentences with a fixed random seed, so the
 run is reproducible. Every run also checks that both produce the same chunks.
@@ -115,6 +117,8 @@ def main():
     p.add_argument("--overlap", type=int, default=200)
     p.add_argument("--language", choices=sorted(LANGUAGES), default=None,
                    help="use from_language: python = the stdlib's own source, others synthetic")
+    p.add_argument("--tiktoken", metavar="ENCODING", default=None,
+                   help="count tokens with from_tiktoken_encoder (chunk sizes are then in tokens)")
     a = p.parse_args()
 
     kw = dict(chunk_size=a.chunk_size, chunk_overlap=a.overlap)
@@ -126,6 +130,11 @@ def main():
         lc = LC.from_language(lang, **kw)
         fs = FS.from_language(lang, **kw)
         assert fs._fast is not None
+    elif a.tiktoken:
+        docs = make_docs(a.mb)
+        lc = LC.from_tiktoken_encoder(encoding_name=a.tiktoken, **kw)
+        fs = FS.from_tiktoken_encoder(encoding_name=a.tiktoken, **kw)
+        assert fs._memo is not None
     else:
         docs = make_docs(a.mb)
         lc = LC(**kw)
@@ -137,12 +146,14 @@ def main():
     assert out_lc == out_fs == out_par, "outputs differ!"
 
     cores = os.cpu_count()
-    kind = f"{a.language}" if a.language else "prose"
+    kind = a.language or (f"prose, tiktoken {a.tiktoken}" if a.tiktoken else "prose")
     print(f"{len(docs)} docs ({kind}), {a.mb:g} MB, chunk_size={a.chunk_size}, overlap={a.overlap}, {cores} cores\n")
     print("| splitter | time | MB/s | speedup |")
     print("|---|---:|---:|---:|")
-    for name, t in [("langchain-text-splitters", t_lc), ("fast-text-splitter (1 thread)", t_fs),
-                    (f"fast-text-splitter split_texts ({cores} threads)", t_par)]:
+    rows = [("langchain-text-splitters", t_lc), ("fast-text-splitter (1 thread)", t_fs)]
+    if not a.tiktoken:  # token counting runs in Python, one text at a time
+        rows.append((f"fast-text-splitter split_texts ({cores} threads)", t_par))
+    for name, t in rows:
         print(f"| {name} | {t:.2f}s | {a.mb / t:.1f} | {t_lc / t:.1f}x |")
     print("\nOutputs identical: yes")
 
