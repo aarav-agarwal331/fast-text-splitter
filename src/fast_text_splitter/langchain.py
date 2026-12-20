@@ -277,10 +277,31 @@ class RecursiveCharacterTextSplitter(_LC):
         """Same as LangChain's create_documents (and so split_documents), but
         all texts are split in one parallel call and simple metadata is copied
         without deepcopy. Same Documents, same start_index."""
-        if self._fast is None or type(self).split_text is not RecursiveCharacterTextSplitter.split_text:
+        if type(self).split_text is not RecursiveCharacterTextSplitter.split_text:
             return super().create_documents(texts, metadatas)
         metadatas_ = metadatas or [{}] * len(texts)
         documents = []
+        if self._fast is None:
+            # Python path (token counting, other length functions, regexes the
+            # C++ matcher doesn't cover): LangChain's loop, line for line, with
+            # the cheaper metadata copy. Texts are split one at a time, so an
+            # error surfaces exactly where LangChain's would.
+            for i, text in enumerate(texts):
+                index = 0
+                previous_chunk_len = 0
+                copier = None
+                for chunk in self.split_text(text):
+                    meta = metadatas_[i]
+                    if copier is None:
+                        copier = _metadata_copier(meta)
+                    metadata = copier(meta)
+                    if self._add_start_index:
+                        offset = index + previous_chunk_len - self._chunk_overlap
+                        index = text.find(chunk, max(0, offset))
+                        metadata["start_index"] = index
+                        previous_chunk_len = len(chunk)
+                    documents.append(Document(page_content=chunk, metadata=metadata))
+            return documents
         if not self._add_start_index:
             for i, chunks in enumerate(self._fast.split_texts(list(texts), 0)):
                 meta = metadatas_[i]  # indexed like LangChain: too few metadatas raise IndexError

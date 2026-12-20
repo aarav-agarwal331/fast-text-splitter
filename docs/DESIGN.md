@@ -89,7 +89,7 @@ Testing: besides the per-language Hypothesis test, `test_random_regexes_match_la
 
 ## 8. What's next (good issues to open yourself)
 
-- Token counting beyond the memo (see below): count tokens in C++ for tiktoken's encodings, or run token-mode `split_texts` in parallel (tiktoken releases the GIL while encoding).
+- Token counting beyond the memo: count tokens in C++ for tiktoken's encodings. Threads don't help (measured 2026-12-19, tiktoken 0.14, CPython 3.15 with the GIL, 18 cores): with the memo, the text is tokenized only ~1.03 times, so what's left is tiktoken's own speed, and counting the pieces on a thread pool was no faster with 2–4 workers and slower with 8–18, for `ThreadPoolExecutor` over LangChain's helper and for tiktoken's own `encode_ordinary_batch` alike. A version that counted each level of pieces ahead of time on a pool made `split_texts` 1.4–2.6x slower, so it was dropped.
 - VB6 at 1000/200 is still the slowest language (2.8x). The profile is now dominated by `memchr` and by building the output strings. Building the newline index with one vectorised pass, instead of one `memchr` call per line, is the next thing to try.
 - A SIMD search for the multi-character separators.
 

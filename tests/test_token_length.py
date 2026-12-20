@@ -124,3 +124,73 @@ def test_real_tiktoken():
     fs = FS.from_tiktoken_encoder(**kw)
     assert fs._memo is not None
     assert fs.split_text(TEXT) == LC.from_tiktoken_encoder(**kw).split_text(TEXT)
+
+
+def _docs(documents):
+    return [(d.page_content, d.metadata) for d in documents]
+
+
+@pytest.mark.parametrize("length_function", ["tokens", "words"])
+@pytest.mark.parametrize("start_index", [False, True])
+def test_python_path_create_documents(length_function, start_index):
+    # The Python path (token counting, other length functions) uses the cheap
+    # metadata copy too; Documents, start_index and copies match LangChain.
+    def make():
+        if length_function == "tokens":
+            return fake_tokenizer()
+        return lambda t: len(t.split())
+
+    kw = dict(chunk_size=25, chunk_overlap=6, add_start_index=start_index)
+    texts = [TEXT[:900], "", TEXT[100:1700], "short"]
+    metas = [{"source": "a.txt", "page": 1, "score": 0.5, "ok": True},
+             {"i": 1}, {"tags": ["x", "y"], "nested": {"k": 1}}, {"n": None}]
+    lc = LC(length_function=make(), **kw)
+    fs = FS(length_function=make(), **kw)
+    assert fs._fast is None
+    a = lc.create_documents(texts, metas)
+    b = fs.create_documents(texts, metas)
+    assert _docs(a) == _docs(b)
+    # Every Document has its own metadata; nested values are deep copies.
+    assert len({id(d.metadata) for d in b}) == len(b)
+    tagged = [d for d in b if "tags" in d.metadata]
+    assert len(tagged) > 1 and tagged[0].metadata["tags"] is not tagged[1].metadata["tags"]
+    assert tagged[0].metadata["tags"] is not metas[2]["tags"]
+    assert metas[0] == {"source": "a.txt", "page": 1, "score": 0.5, "ok": True}
+    # split_documents goes through create_documents.
+    assert _docs(lc.split_documents(a[:3])) == _docs(fs.split_documents(b[:3]))
+
+
+def test_python_path_create_documents_errors_in_langchain_order():
+    kw = dict(chunk_size=30, chunk_overlap=5)
+    bad = TEXT[:300] + "<|endoftext|>"
+    # Too few metadatas: IndexError at the first chunk of the text that has none,
+    # even when a later text would make the tokenizer fail.
+    for cls in (LC, FS):
+        with pytest.raises(IndexError):
+            cls(length_function=fake_tokenizer(), **kw).create_documents(
+                [TEXT[:200], TEXT[:200], bad], [{"i": 0}])
+    # An empty text has no chunks, so a missing metadata for it is never read.
+    for cls in (LC, FS):
+        docs = cls(length_function=fake_tokenizer(), **kw).create_documents([TEXT[:200], ""], [{"i": 0}])
+        assert docs and all(d.metadata == {"i": 0} for d in docs)
+    # The tokenizer error of an earlier text wins over a later IndexError.
+    for cls in (LC, FS):
+        with pytest.raises(ValueError, match="disallowed special token"):
+            cls(length_function=fake_tokenizer(), **kw).create_documents([bad, TEXT[:200]], [{"i": 0}])
+
+
+@settings(max_examples=600, deadline=None)
+@given(
+    texts=st.lists(st.text(alphabet=ALPHABET, max_size=300), max_size=4),
+    chunk_size=st.integers(1, 40),
+    overlap_frac=st.floats(0, 0.9),
+    keep=st.sampled_from([True, False, "start", "end"]),
+    strip=st.booleans(),
+    start_index=st.booleans(),
+)
+def test_fuzz_create_documents_matches_langchain(texts, chunk_size, overlap_frac, keep, strip, start_index):
+    kw = dict(chunk_size=chunk_size, chunk_overlap=int(chunk_size * overlap_frac),
+              keep_separator=keep, strip_whitespace=strip, add_start_index=start_index)
+    metas = [{"i": i, "s": "x"} for i in range(len(texts))]
+    assert (_docs(FS(length_function=fake_tokenizer(), **kw).create_documents(texts, metas))
+            == _docs(LC(length_function=fake_tokenizer(), **kw).create_documents(texts, metas)))
