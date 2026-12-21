@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-20)
 
 - `create_documents` / `split_documents` on the Python path (token counting with `from_tiktoken_encoder` / `from_huggingface_tokenizer`, any other `length_function`, regex separators the C++ matcher doesn't cover) now copy flat metadata with `dict()` instead of `copy.deepcopy`, as the C++ path already did. Same loop as LangChain's otherwise, so Documents, `start_index` and the order of errors (a too-short `metadatas`, a disallowed special token) are unchanged. With `cl100k_base` on 5 MB of prose: 2.54x → 2.61x faster than LangChain at 256/32 and 2.33x → 2.40x with `add_start_index`; small, because tokenizing is nearly all of the time. New tests (including a Hypothesis fuzz) and a 10k-case local fuzz with real tiktoken, 0 mismatches.
 - `from_tiktoken_encoder` and `from_huggingface_tokenizer` are about 2.5x faster. Token counting still follows LangChain's algorithm in Python, but LangChain tokenizes most of the text about three times; the drop-in class now counts each distinct piece once per `split_text` call. Only those two helpers' length functions are memoised, because a tokenizer always gives the same count for the same string; other custom `length_function`s are left alone. With `cl100k_base` on 5 MB of prose: 0.34 s → 0.13 s at 256/32 tokens, 0.29 s → 0.12 s at 1000/200. Same chunks and the same errors as LangChain (new tests with a fake tokenizer, plus a 30k-case local fuzz with real tiktoken). `bench/bench.py --tiktoken cl100k_base` reproduces it.

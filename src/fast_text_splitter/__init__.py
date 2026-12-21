@@ -8,4 +8,4 @@
 from ._core import RecursiveSplitter
 
 __all__ = ["RecursiveSplitter"]
-__version__ = "0.1.0"
+__version__ = "0.2.0"
