@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-21)
 
 - **LlamaIndex drop-ins**, `fast_text_splitter.llama_index`: `TokenTextSplitter` (5 to 6x faster) and `SentenceSplitter` (1.4 to 1.7x), same chunks and nodes. LlamaIndex's code still does the splitting; each piece is tokenized once, and common sentence ends are found in C++.
 - **Haystack drop-in**, `fast_text_splitter.haystack`: `RecursiveDocumentSplitter`, 2.3x faster by words and 3.5x with word overlap, same Documents.
