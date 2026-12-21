@@ -42,6 +42,8 @@ def token_counter(tokenizer: Any = "o200k_base") -> Callable[[str], int]:
         tokenizer = tiktoken.get_encoding(tokenizer)
     if hasattr(tokenizer, "encode_ordinary"):  # tiktoken
         return partial(_count_ordinary, tokenizer)
+    if not hasattr(tokenizer, "encode") and hasattr(tokenizer, "compile"):  # tokenizers 1.0
+        tokenizer = tokenizer.compile()
     if hasattr(tokenizer, "encode"):  # tokenizers, transformers
         return partial(_count_encoded, tokenizer)
     raise TypeError(f"don't know how to count tokens with {type(tokenizer).__name__}")
