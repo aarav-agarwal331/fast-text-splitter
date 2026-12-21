@@ -197,6 +197,7 @@ struct PySplitter {
     RecursiveSplitter core;
     py::object length_function;  // None: count characters
     py::dict counts;             // short string -> length
+    py::tuple args;              // constructor arguments, for pickling and copying
 
     bool measured() const { return !length_function.is_none(); }
 
@@ -476,28 +477,48 @@ PYBIND11_MODULE(_core, m, py::mod_gil_not_used()) {
     m.def("word_overlap_spans", &word_overlap_spans, py::arg("chunks"), py::arg("split_length"),
           py::arg("split_overlap"), "Internal: word overlap for Haystack.");
 
+    // Everything the constructor takes, so that pickling and copying can
+    // rebuild the splitter from its own arguments.
+    auto make = [](std::size_t chunk_size, std::size_t chunk_overlap,
+                   std::optional<std::vector<std::u32string>> separators,
+                   py::object keep_separator, bool strip_whitespace,
+                   std::optional<std::vector<std::u32string>> joins,
+                   std::optional<py::list> patterns, py::object length_function) {
+        Options o;
+        o.chunk_size = chunk_size;
+        o.chunk_overlap = chunk_overlap;
+        if (separators) o.separators = *separators;
+        o.keep = parse_keep(keep_separator);
+        o.strip_whitespace = strip_whitespace;
+        if (joins) o.joins = *joins;
+        if (patterns) o.specs = parse_patterns(*patterns);
+        if (!length_function.is_none() && !PyCallable_Check(length_function.ptr()))
+            throw py::type_error("length_function must be callable");
+        // The lists are copied: the caller may change theirs later.
+        py::object pats = patterns ? patterns->attr("copy")() : py::object(py::none());
+        py::tuple args = py::make_tuple(chunk_size, chunk_overlap, separators, keep_separator,
+                                        strip_whitespace, joins, pats, length_function);
+        return PySplitter{RecursiveSplitter(std::move(o)), std::move(length_function), py::dict(),
+                          std::move(args)};
+    };
+
     py::class_<PySplitter>(m, "RecursiveSplitter")
-        .def(py::init([](std::size_t chunk_size, std::size_t chunk_overlap,
-                         std::optional<std::vector<std::u32string>> separators,
-                         py::object keep_separator, bool strip_whitespace,
-                         std::optional<std::vector<std::u32string>> joins,
-                         std::optional<py::list> patterns, py::object length_function) {
-                 Options o;
-                 o.chunk_size = chunk_size;
-                 o.chunk_overlap = chunk_overlap;
-                 if (separators) o.separators = *separators;
-                 o.keep = parse_keep(keep_separator);
-                 o.strip_whitespace = strip_whitespace;
-                 if (joins) o.joins = *joins;
-                 if (patterns) o.specs = parse_patterns(*patterns);
-                 if (!length_function.is_none() && !PyCallable_Check(length_function.ptr()))
-                     throw py::type_error("length_function must be callable");
-                 return PySplitter{RecursiveSplitter(std::move(o)), std::move(length_function), py::dict()};
-             }),
+        .def(py::init(make),
              py::arg("chunk_size") = 4000, py::arg("chunk_overlap") = 200,
              py::arg("separators") = py::none(), py::arg("keep_separator") = true,
              py::arg("strip_whitespace") = true, py::arg("joins") = py::none(),
              py::arg("patterns") = py::none(), py::arg("length_function") = py::none())
+
+        .def(py::pickle(
+            [](const PySplitter& self) { return self.args; },
+            [make](const py::tuple& t) {
+                if (t.size() != 8) throw py::value_error("invalid RecursiveSplitter state");
+                return make(t[0].cast<std::size_t>(), t[1].cast<std::size_t>(),
+                            t[2].cast<std::optional<std::vector<std::u32string>>>(), t[3],
+                            t[4].cast<bool>(),
+                            t[5].cast<std::optional<std::vector<std::u32string>>>(),
+                            t[6].cast<std::optional<py::list>>(), t[7]);
+            }))
 
         .def("split_text",
              [](const PySplitter& self, const py::str& text) {

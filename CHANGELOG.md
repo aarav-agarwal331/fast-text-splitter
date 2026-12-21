@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1 (unreleased)
+
+- **`add_start_index="exact"`** in the LangChain drop-in sets `start_index` to the position each chunk was cut from. With `add_start_index=True`, LangChain searches for the chunk afterwards and treats a token overlap as characters, so with token sizes `start_index` is often -1 ([langchain#29884](https://github.com/langchain-ai/langchain/issues/29884)). On 625 Markdown and text files at 512/64 `cl100k_base` tokens, 1,396 of 4,485 were wrong. `True` still gives LangChain's numbers.
+- **Splitters can be pickled and copied**, like LangChain's. 0.3.0 raised `TypeError: cannot pickle`, which broke `copy.deepcopy` and passing a splitter to another process (`multiprocessing`). Splitters that count tokens with `token_counter(...)` work too. (LangChain's own `from_tiktoken_encoder` splitters can be deep-copied but not pickled, and that is the same here.)
+
 ## 0.3.0 (2026-12-21)
 
 - **LlamaIndex drop-ins**, `fast_text_splitter.llama_index`: `TokenTextSplitter` (5 to 6x faster) and `SentenceSplitter` (1.4 to 1.7x), same chunks and nodes. LlamaIndex's code still does the splitting; each piece is tokenized once, and common sentence ends are found in C++.

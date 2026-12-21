@@ -60,7 +60,14 @@ for chunk, start, end in s.split_spans(text):
     assert text[start:end] == chunk
 ```
 
-LangChain's `add_start_index` searches for the chunk afterwards, which can find the wrong place in repetitive text or when sizes are in tokens. These are the positions the chunk was cut at. (With `keep_separator=False`, a chunk re-joined across repeated separators isn't a slice of the text; you then get the part it was made from.)
+LangChain's `add_start_index` searches for the chunk afterwards. When sizes are in tokens that often fails and gives -1: on 625 Markdown and text files at 512/64 tokens, 1,396 of 4,485 positions were wrong. These are the positions the chunk was cut at. In the LangChain drop-in, ask for them with `add_start_index="exact"`:
+
+```python
+splitter = RecursiveCharacterTextSplitter.from_tiktoken_encoder(
+    "cl100k_base", chunk_size=512, chunk_overlap=64, add_start_index="exact")
+```
+
+(With `keep_separator=False`, a chunk re-joined across repeated separators isn't a slice of the text; you then get the part it was made from.)
 
 ### LlamaIndex
 

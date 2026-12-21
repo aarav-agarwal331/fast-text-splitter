@@ -11,12 +11,22 @@ Chunk sizes in tokens instead of characters:
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any, Callable
 
 from ._core import RecursiveSplitter
 
 __all__ = ["RecursiveSplitter", "token_counter"]
-__version__ = "0.3.0"
+__version__ = "0.3.1"
+
+
+# Module-level functions, so a splitter that counts tokens can be pickled.
+def _count_ordinary(tokenizer: Any, text: str) -> int:
+    return len(tokenizer.encode_ordinary(text))
+
+
+def _count_encoded(tokenizer: Any, text: str) -> int:
+    return len(tokenizer.encode(text, add_special_tokens=False))
 
 
 def token_counter(tokenizer: Any = "o200k_base") -> Callable[[str], int]:
@@ -31,9 +41,7 @@ def token_counter(tokenizer: Any = "o200k_base") -> Callable[[str], int]:
 
         tokenizer = tiktoken.get_encoding(tokenizer)
     if hasattr(tokenizer, "encode_ordinary"):  # tiktoken
-        encode_ordinary = tokenizer.encode_ordinary
-        return lambda text: len(encode_ordinary(text))
+        return partial(_count_ordinary, tokenizer)
     if hasattr(tokenizer, "encode"):  # tokenizers, transformers
-        encode = tokenizer.encode
-        return lambda text: len(encode(text, add_special_tokens=False))
+        return partial(_count_encoded, tokenizer)
     raise TypeError(f"don't know how to count tokens with {type(tokenizer).__name__}")

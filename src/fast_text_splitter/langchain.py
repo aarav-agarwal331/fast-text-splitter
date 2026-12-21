@@ -223,8 +223,23 @@ def _metadata_copier(metadata: Any) -> Any:
 
 
 class RecursiveCharacterTextSplitter(_LC):
+    """LangChain's class with the splitting done in C++.
+
+    One addition: ``add_start_index="exact"``. LangChain finds ``start_index``
+    by searching for each chunk after the split, starting ``chunk_overlap``
+    characters before the end of the previous one. When sizes are in tokens,
+    that overlap is a number of tokens, so the search often starts too late and
+    ``start_index`` is -1. ``True`` keeps LangChain's numbers; ``"exact"``
+    gives the position each chunk was cut from. It also runs any other
+    ``length_function`` in C++, so that function must always return the same
+    length for the same string.
+    """
+
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
+        self._exact = self._add_start_index == "exact"
+        if isinstance(self._add_start_index, str) and not self._exact:
+            raise ValueError(f'add_start_index must be True, False or "exact", got {self._add_start_index!r}')
         # The C++ path covers literal separators, with len() or one of
         # LangChain's own token counters. Regex separators are fine too when
         # _compile_separator can translate them (every from_language preset).
@@ -234,7 +249,7 @@ class RecursiveCharacterTextSplitter(_LC):
         self._memo = None
         count = None
         if self._length_function is not len:
-            if not _is_token_length_function(self._length_function):
+            if not self._exact and not _is_token_length_function(self._length_function):
                 return
             # Only used if a separator below keeps us on LangChain's code.
             count = self._length_function
@@ -244,6 +259,9 @@ class RecursiveCharacterTextSplitter(_LC):
         if self._is_separator_regex:
             compiled = [_compile_separator(p) for p in separators]
             if any(c is None for c in compiled):
+                if self._exact:
+                    bad = separators[compiled.index(None)]
+                    raise ValueError(f'add_start_index="exact" does not support the separator regex {bad!r}')
                 return
             # LangChain re-joins pieces with the raw pattern (keep_separator=False),
             # e.g. "\\nlibrary\\(" with its backslash, so pass that separately.
@@ -281,6 +299,9 @@ class RecursiveCharacterTextSplitter(_LC):
         all texts are split in one parallel call and simple metadata is copied
         without deepcopy. Same Documents, same start_index."""
         if type(self).split_text is not RecursiveCharacterTextSplitter.split_text:
+            if self._exact:
+                raise TypeError('add_start_index="exact" needs the original split_text, but '
+                                f"{type(self).__name__} overrides it")
             return super().create_documents(texts, metadatas)
         metadatas_ = metadatas or [{}] * len(texts)
         documents = []
@@ -334,15 +355,24 @@ class RecursiveCharacterTextSplitter(_LC):
             # A tokenizer can raise. One text at a time, so that happens where
             # LangChain's would; there's nothing to run in parallel anyway.
             for text in texts:
-                if starts:
+                if self._exact:
+                    yield self._split_exact(text)
+                elif starts:
                     yield fast.split_texts_with_start_index([text], 1)[0]
                 else:
                     yield fast.split_text(text), None
+        elif self._exact:
+            for text in texts:
+                yield self._split_exact(text)
         elif starts:
             yield from fast.split_texts_with_start_index(list(texts), 0)
         else:
             for chunks in fast.split_texts(list(texts), 0):
                 yield chunks, None
+
+    def _split_exact(self, text: str) -> tuple[list[str], list[int]]:
+        spans = self._fast.split_spans(text)
+        return [s[0] for s in spans], [s[1] for s in spans]
 
     def split_texts(self, texts: list[str], threads: int = 0) -> list[list[str]]:
         """Split many texts in parallel on all CPU cores."""
