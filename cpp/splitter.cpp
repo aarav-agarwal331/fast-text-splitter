@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
+#include <type_traits>
 
 namespace fastsplit {
 
@@ -113,11 +114,13 @@ bool first_classes(const std::vector<Node>& seq, std::size_t i,
 
 }  // namespace
 
-// One split of one document, for one character width C.
-template <class C>
+// One split of one document, for one character width C. With Measured, piece
+// lengths come from a LengthFn (tokens) instead of the span's size.
+template <class C, bool Measured = false>
 class Run {
 public:
-    Run(const RecursiveSplitter& s, const C* data, std::size_t n) : s_(s), o_(s.opts_), d_(data), n_(n) {}
+    Run(const RecursiveSplitter& s, const C* data, std::size_t n, const LengthFn* measure = nullptr)
+        : s_(s), o_(s.opts_), d_(data), n_(n), measure_(measure) {}
 
     std::vector<Chunk> go() {
         // Short-text shortcut. When the separator is kept, the pieces of a
@@ -127,7 +130,9 @@ public:
         // separator search matters for corpora of many small files.
         // Not with keep_separator=False: there, pieces are re-joined with the
         // separator and empty pieces are dropped, which can change the text.
-        if (o_.keep != KeepSeparator::None && n_ < o_.chunk_size) {
+        // Not when Measured either: token counts of the pieces needn't add up
+        // to the token count of the whole.
+        if (!Measured && o_.keep != KeepSeparator::None && n_ < o_.chunk_size) {
             emit_span(Span{0, n_});
             return std::move(out_);
         }
@@ -140,7 +145,16 @@ private:
     const Options& o_;
     const C* d_;
     std::size_t n_;
+    const LengthFn* measure_;
     std::vector<Chunk> out_;
+
+    // A piece and its length in the unit chunk_size is given in. Plain spans
+    // already know their length, so only measured ones carry it.
+    struct MeasuredSpan : Span {
+        std::size_t len = 0;
+        std::size_t size() const { return len; }
+    };
+    using Piece = std::conditional_t<Measured, MeasuredSpan, Span>;
 
     using View = std::basic_string_view<C>;
 
@@ -296,6 +310,13 @@ private:
         return false;
     }
 
+    static Piece piece(std::size_t b, std::size_t e) {
+        Piece p{};
+        p.b = b;
+        p.e = e;
+        return p;
+    }
+
     // LangChain's _split_text_with_regex, but returning spans. Every mode
     // produces contiguous pieces of the original text:
     //   None : [p0] [p1] [p2]           (separators dropped)
@@ -305,11 +326,11 @@ private:
     // match ended (matches never overlap; their length can vary).
     // `hit`/`len`: the first match, if the caller already found it (npos:
     // search for it here).
-    std::vector<Span> split_on(const Span& span, const Separator& sep,
+    std::vector<Piece> split_on(const Span& span, const Separator& sep,
                                std::size_t hit = npos, std::size_t len = 0) const {
-        std::vector<Span> out;
+        std::vector<Piece> out;
         auto push = [&](std::size_t b, std::size_t e) {
-            if (e > b) out.push_back(Span{b, e});  // LangChain drops empty pieces
+            if (e > b) out.push_back(piece(b, e));  // LangChain drops empty pieces
         };
         if (sep.kind == SepKind::AtEnd) {
             // re.split("($)", t) cuts before a final "\n" and at the very end,
@@ -321,7 +342,7 @@ private:
         }
         if (sep.is_empty()) {
             out.reserve(span.size());
-            for (std::size_t i = span.b; i < span.e; ++i) out.push_back(Span{i, i + 1});
+            for (std::size_t i = span.b; i < span.e; ++i) out.push_back(piece(i, i + 1));
             return out;
         }
         std::size_t pos = span.b;
@@ -363,36 +384,41 @@ private:
             }
         }
         const Separator& sep = seps[chosen];
-        const std::size_t join_len = o_.keep == KeepSeparator::None ? sep.join.size() : 0;
-
-        const std::vector<Span> splits = split_on(text, sep, hit, hit_len);
+        std::vector<Piece> splits = split_on(text, sep, hit, hit_len);
         // LangChain collects the pieces shorter than chunk_size in a list
         // ("good splits") and merges it when a long piece comes. Those pieces
         // are always a run of consecutive splits, so we merge the run
         // [good, k) in place instead of copying it.
         std::size_t good = 0;
         for (std::size_t k = 0; k < splits.size(); ++k) {
-            const Span& s = splits[k];
+            Piece& s = splits[k];
+            // Measured here, not in split_on: LangChain measures a piece only
+            // once it has dealt with the ones before it, so a length function
+            // that raises does so at the same point.
+            if constexpr (Measured) s.len = measure_->piece(s);
             if (s.size() < o_.chunk_size) continue;
-            if (k > good) merge(splits.data() + good, k - good, sep, join_len);
+            if (k > good) merge(splits.data() + good, k - good, sep);
             good = k + 1;
             // Out of separators: LangChain appends the piece as-is, without
             // strip(). (Hypothesis found this one: text=" ", chunk_size=1.)
             if (next >= seps.size()) { Chunk c; c.span = s; out_.push_back(std::move(c)); }
             else split_recursive(s, next);
         }
-        if (splits.size() > good) merge(splits.data() + good, splits.size() - good, sep, join_len);
+        if (splits.size() > good) merge(splits.data() + good, splits.size() - good, sep);
     }
 
     // TextSplitter._merge_splits. The Python version pops from the front of a
     // list, which is O(n) per pop. Here the window is just two indices.
-    void merge(const Span* sp, std::size_t count, const Separator& sep, std::size_t sep_len) {
+    void merge(const Piece* sp, std::size_t count, const Separator& sep) {
+        std::size_t sep_len;
+        if constexpr (Measured) sep_len = measure_->text(o_.keep == KeepSeparator::None ? sep.join : std::u32string());
+        else sep_len = o_.keep == KeepSeparator::None ? sep.join.size() : 0;
         const std::size_t size = o_.chunk_size, overlap = o_.chunk_overlap;
         std::size_t start = 0, end = 0, total = 0;
         for (std::size_t k = 0; k < count; ++k) {
             const std::size_t len = sp[k].size();
             if (total + len + (end > start ? sep_len : 0) > size && end > start) {
-                emit_joined(sp, start, end, sep, sep_len);
+                emit_joined(sp, start, end, sep);
                 while (total > overlap || (total + len + (end > start ? sep_len : 0) > size && total > 0)) {
                     total -= sp[start].size() + (end - start > 1 ? sep_len : 0);
                     ++start;
@@ -401,11 +427,10 @@ private:
             end = k + 1;
             total += len + (end - start > 1 ? sep_len : 0);
         }
-        if (end > start) emit_joined(sp, start, end, sep, sep_len);
+        if (end > start) emit_joined(sp, start, end, sep);
     }
 
-    void emit_joined(const Span* sp, std::size_t a, std::size_t b,
-                     const Separator& sep, std::size_t sep_len) {
+    void emit_joined(const Piece* sp, std::size_t a, std::size_t b, const Separator& sep) {
         // Fast path: the pieces sit next to each other in the input (with
         // exactly one separator between them if we drop separators), so the
         // joined chunk is just one span of the original text.
@@ -419,19 +444,26 @@ private:
             contiguous = sp[i].b == sp[i - 1].e + gap;
         if (contiguous) { emit_span(Span{sp[a].b, sp[b - 1].e}); return; }
 
+        // `at` is where each character comes from in the input. Characters of a
+        // re-joined separator get the positions right after the previous piece.
         Chunk c;
         c.owned = true;
+        std::vector<std::size_t> at;
+        auto add = [&](char32_t x, std::size_t from) { c.text.push_back(x); at.push_back(from); };
         for (std::size_t i = a; i < b; ++i) {
-            if (i > a && sep_len) c.text += sep.join;
-            for (std::size_t j = sp[i].b; j < sp[i].e; ++j) c.text.push_back(cp(d_[j]));
+            if (i > a && o_.keep == KeepSeparator::None)
+                for (std::size_t j = 0; j < sep.join.size(); ++j) add(sep.join[j], sp[i - 1].e + j);
+            for (std::size_t j = sp[i].b; j < sp[i].e; ++j) add(cp(d_[j]), j);
         }
+        std::size_t x = 0, y = c.text.size();
         if (o_.strip_whitespace) {
-            std::size_t x = 0, y = c.text.size();
             while (x < y && is_py_space(c.text[x])) ++x;
             while (y > x && is_py_space(c.text[y - 1])) --y;
-            c.text = c.text.substr(x, y - x);
         }
-        if (!c.text.empty()) out_.push_back(std::move(c));
+        if (x == y) return;
+        c.text = c.text.substr(x, y - x);
+        c.span = Span{at[x], std::max(at[y - 1] + 1, at[x])};
+        out_.push_back(std::move(c));
     }
 
     void emit_span(Span s) {
@@ -501,13 +533,22 @@ RecursiveSplitter::RecursiveSplitter(Options opts) : opts_(std::move(opts)) {
     }
 }
 
-std::vector<Chunk> RecursiveSplitter::split(int kind, const void* data, std::size_t n) const {
+namespace {
+
+template <class C>
+std::vector<Chunk> run(const RecursiveSplitter& s, const void* data, std::size_t n, const LengthFn* measure) {
+    const C* d = static_cast<const C*>(data);
+    return measure ? Run<C, true>(s, d, n, measure).go() : Run<C>(s, d, n).go();
+}
+
+}  // namespace
+
+std::vector<Chunk> RecursiveSplitter::split(int kind, const void* data, std::size_t n,
+                                            const LengthFn* measure) const {
     switch (kind) {
-        // std::string_view / u16string_view / u32string_view give us fast,
-        // memchr-style find() for free, so the template uses char types.
-        case 1: return Run<char>(*this, static_cast<const char*>(data), n).go();
-        case 2: return Run<char16_t>(*this, static_cast<const char16_t*>(data), n).go();
-        case 4: return Run<char32_t>(*this, static_cast<const char32_t*>(data), n).go();
+        case 1: return run<char>(*this, data, n, measure);
+        case 2: return run<char16_t>(*this, data, n, measure);
+        case 4: return run<char32_t>(*this, data, n, measure);
         default: throw std::invalid_argument("unknown string kind");
     }
 }

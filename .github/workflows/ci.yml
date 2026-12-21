@@ -1,7 +1,7 @@
 name: tests
 on:
   push:
-    branches: [main]
+    branches: [main, "release-*"]
   pull_request:
 
 jobs:
@@ -19,3 +19,25 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: pip install ".[test]"
       - run: pytest -q
+
+  integrations:
+    # The LlamaIndex and Haystack drop-ins against the real libraries.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install ".[test-integrations]"
+      - run: python -m nltk.downloader punkt_tab
+      - run: pytest -q -rs tests/test_llama_index.py tests/test_haystack.py tests/test_token_length.py
+
+  free-threaded:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14t"
+      - run: pip install . pytest
+      - run: pytest -q tests/test_core.py

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0 (unreleased)
+
+- **LlamaIndex drop-ins**, `fast_text_splitter.llama_index`: `TokenTextSplitter` (5 to 6x faster) and `SentenceSplitter` (1.4 to 1.7x), same chunks and nodes. LlamaIndex's code still does the splitting; each piece is tokenized once, and common sentence ends are found in C++.
+- **Haystack drop-in**, `fast_text_splitter.haystack`: `RecursiveDocumentSplitter`, 2.3x faster by words and 3.5x with word overlap, same Documents.
+- **Token counting in the C++ core.** `RecursiveSplitter(length_function=...)` works without LangChain, and `token_counter(...)` makes a length function from a tiktoken encoding or a Hugging Face tokenizer. LangChain's `from_tiktoken_encoder` / `from_huggingface_tokenizer` now use it too: 2.7x faster than LangChain on real text. Counts of short strings (up to 32 characters) are kept between calls, up to 65,536 of them.
+- **`split_spans(text)`** returns `(chunk, start, end)` with the exact place each chunk was cut from, for characters and tokens.
+- **Wheels for free-threaded Python** (3.14t, 3.15t) and **Windows on ARM**. Importing the package no longer turns the GIL back on.
+- Fixed: `split_texts` could read freed memory if another thread changed the list while it was running. It now holds its own references to the strings.
+
 ## 0.2.0 (2026-12-20)
 
 - `create_documents` / `split_documents` on the Python path (token counting with `from_tiktoken_encoder` / `from_huggingface_tokenizer`, any other `length_function`, regex separators the C++ matcher doesn't cover) now copy flat metadata with `dict()` instead of `copy.deepcopy`, as the C++ path already did. Same loop as LangChain's otherwise, so Documents, `start_index` and the order of errors (a too-short `metadatas`, a disallowed special token) are unchanged. With `cl100k_base` on 5 MB of prose: 2.54x → 2.61x faster than LangChain at 256/32 and 2.33x → 2.40x with `add_start_index`; small, because tokenizing is nearly all of the time. New tests (including a Hypothesis fuzz) and a 10k-case local fuzz with real tiktoken, 0 mismatches.

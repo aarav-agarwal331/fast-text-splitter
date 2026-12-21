@@ -4,15 +4,16 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "fast-text-splitter"
-version = "0.2.0"
-description = "Drop-in C++ replacement for LangChain's RecursiveCharacterTextSplitter. Same chunks, much faster."
+version = "0.3.0"
+description = "Fast C++ text splitters for RAG. Drop-ins for LangChain, LlamaIndex and Haystack: same chunks, much faster."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
 authors = [{ name = "aarav-agarwal331" }]
-keywords = ["text-splitter", "chunking", "rag", "langchain", "llm", "embeddings", "cpp", "pybind11"]
+keywords = ["text-splitter", "chunking", "rag", "langchain", "llama-index", "haystack", "tiktoken", "tokens", "llm", "embeddings", "cpp", "pybind11"]
 classifiers = [
   "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: Free Threading :: 2 - Beta",
   "Programming Language :: C++",
   "Topic :: Text Processing",
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
@@ -22,10 +23,16 @@ dependencies = []
 
 [project.optional-dependencies]
 langchain = ["langchain-text-splitters>=0.3"]
+llama-index = ["llama-index-core>=0.12"]
+haystack = ["haystack-ai>=2.10", "nltk>=3.9.1"]
+tiktoken = ["tiktoken>=0.8"]
 test = ["pytest>=8", "hypothesis>=6", "langchain-text-splitters>=0.3"]
+# Separate because these don't have dependencies for every wheel we build.
+test-integrations = ["fast-text-splitter[test,llama-index,haystack,tiktoken]"]
 
 [project.urls]
 Homepage = "https://github.com/aarav-agarwal331/fast-text-splitter"
+Changelog = "https://github.com/aarav-agarwal331/fast-text-splitter/blob/main/CHANGELOG.md"
 Issues = "https://github.com/aarav-agarwal331/fast-text-splitter/issues"
 
 [tool.scikit-build]
@@ -33,10 +40,18 @@ wheel.packages = ["src/fast_text_splitter"]
 minimum-version = "build-system.requires"
 
 [tool.cibuildwheel]
-build = "cp39-* cp310-* cp311-* cp312-* cp313-* cp314-* cp315-*"
-skip = "*-musllinux_i686 *-win32 *-manylinux_i686"
+build = "cp39-* cp310-* cp311-* cp312-* cp313-* cp314-* cp314t-* cp315-* cp315t-*"
+skip = "*-musllinux_i686 *-win32 *-manylinux_i686 cp39-win_arm64 cp310-win_arm64"
 test-extras = ["test"]
 test-command = "pytest {project}/tests -q"
+
+# LangChain's own dependencies don't all have wheels for these yet, so they
+# run the tests that need nothing but the core.
+[[tool.cibuildwheel.overrides]]
+select = "*t-* *-win_arm64"
+test-extras = []
+test-requires = ["pytest>=8"]
+test-command = "pytest {project}/tests/test_core.py -q"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

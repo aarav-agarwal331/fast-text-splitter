@@ -131,3 +131,22 @@ def test_short_text_edge_cases(text, keep, strip):
         if size == 0:
             continue
         assert fs_split(text, size, 0, keep, strip) == lc_split(text, size, 0, keep, strip)
+
+
+@settings(max_examples=N, deadline=None)
+@given(texts, configs(), keeps, st.booleans(), st.booleans())
+def test_spans(text, cfg, keep, strip, measured):
+    size, overlap = cfg
+    s = RecursiveSplitter(chunk_size=size, chunk_overlap=overlap, keep_separator=keep, strip_whitespace=strip,
+                          length_function=(lambda t: (len(t) + 1) // 2) if measured else None)
+    spans = s.split_spans(text)
+    assert [c for c, _, _ in spans] == s.split_text(text)
+    last = 0
+    for chunk, start, end in spans:
+        assert 0 <= start <= end <= len(text)
+        assert start >= last  # chunks start in order
+        last = start
+        if keep or strip is False and chunk == text[start:end]:
+            assert text[start:end] == chunk
+        else:  # re-joined pieces: same words, maybe fewer separators in between
+            assert text[start:end].split() == chunk.split()

@@ -225,18 +225,20 @@ def _metadata_copier(metadata: Any) -> Any:
 class RecursiveCharacterTextSplitter(_LC):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        # The C++ path covers literal separators and len(). Regex separators are
-        # fine too when _compile_separator can translate them (every
-        # from_language preset). Anything else (other regexes, token counting)
-        # falls back to LangChain.
+        # The C++ path covers literal separators, with len() or one of
+        # LangChain's own token counters. Regex separators are fine too when
+        # _compile_separator can translate them (every from_language preset).
+        # Anything else (other regexes, other length functions) falls back to
+        # LangChain.
         self._fast = None
         self._memo = None
+        count = None
         if self._length_function is not len:
-            # Token counting stays in Python (LangChain's algorithm), but each
-            # distinct piece is counted only once per call.
-            if _is_token_length_function(self._length_function):
-                self._memo = self._length_function = _MemoLength(self._length_function)
-            return
+            if not _is_token_length_function(self._length_function):
+                return
+            # Only used if a separator below keeps us on LangChain's code.
+            count = self._length_function
+            self._memo = self._length_function = _MemoLength(count)
         separators = list(self._separators)
         joins = patterns = None
         if self._is_separator_regex:
@@ -256,6 +258,7 @@ class RecursiveCharacterTextSplitter(_LC):
             strip_whitespace=self._strip_whitespace,
             joins=joins,
             patterns=patterns,
+            length_function=count,
         )
 
     def split_text(self, text: str) -> list[str]:
@@ -303,7 +306,9 @@ class RecursiveCharacterTextSplitter(_LC):
                     documents.append(Document(page_content=chunk, metadata=metadata))
             return documents
         if not self._add_start_index:
-            for i, chunks in enumerate(self._fast.split_texts(list(texts), 0)):
+            for i, (chunks, _) in enumerate(self._split_each(texts)):
+                if not chunks:
+                    continue
                 meta = metadatas_[i]  # indexed like LangChain: too few metadatas raise IndexError
                 copier = _metadata_copier(meta)
                 for chunk in chunks:
@@ -311,7 +316,9 @@ class RecursiveCharacterTextSplitter(_LC):
             return documents
         # start_index is computed in C++ with LangChain's exact rule:
         # text.find(chunk, max(0, index + previous_chunk_len - chunk_overlap)).
-        for i, (chunks, starts) in enumerate(self._fast.split_texts_with_start_index(list(texts), 0)):
+        for i, (chunks, starts) in enumerate(self._split_each(texts)):
+            if not chunks:
+                continue
             meta = metadatas_[i]
             copier = _metadata_copier(meta)
             for chunk, start in zip(chunks, starts):
@@ -319,6 +326,23 @@ class RecursiveCharacterTextSplitter(_LC):
                 metadata["start_index"] = start
                 documents.append(Document(page_content=chunk, metadata=metadata))
         return documents
+
+    def _split_each(self, texts: list[str]) -> Any:
+        """(chunks, start_indexes) per text; start_indexes is None if not wanted."""
+        fast, starts = self._fast, self._add_start_index
+        if self._memo is not None:
+            # A tokenizer can raise. One text at a time, so that happens where
+            # LangChain's would; there's nothing to run in parallel anyway.
+            for text in texts:
+                if starts:
+                    yield fast.split_texts_with_start_index([text], 1)[0]
+                else:
+                    yield fast.split_text(text), None
+        elif starts:
+            yield from fast.split_texts_with_start_index(list(texts), 0)
+        else:
+            for chunks in fast.split_texts(list(texts), 0):
+                yield chunks, None
 
     def split_texts(self, texts: list[str], threads: int = 0) -> list[list[str]]:
         """Split many texts in parallel on all CPU cores."""

@@ -1,7 +1,8 @@
 """Token-counting length functions (from_tiktoken_encoder, from_huggingface_tokenizer).
 
-They stay on LangChain's algorithm, but each distinct piece is counted once per
-split_text call. These tests use a fake tokenizer dressed up as LangChain's
+They run in the C++ core, which calls back into the tokenizer and counts each
+distinct piece once. With a separator the core can't handle they stay on
+LangChain's code, with the counts memoised. These tests use a fake tokenizer dressed up as LangChain's
 tiktoken helper, so they don't need tiktoken or a network download; the last
 test runs the real thing when tiktoken and its encoding are available.
 """
@@ -40,6 +41,11 @@ TEXT = ("Retrieval augmented generation splits long documents. Each chunk is emb
 
 def test_token_length_function_is_memoised():
     s = FS(chunk_size=40, chunk_overlap=8, length_function=fake_tokenizer())
+    assert s._fast is not None
+    assert isinstance(s._length_function, _MemoLength)
+    # A regex the core can't handle: LangChain's code, memoised.
+    s = FS(chunk_size=40, chunk_overlap=8, length_function=fake_tokenizer(),
+           separators=[r"\b", ""], is_separator_regex=True)
     assert s._fast is None
     assert isinstance(s._length_function, _MemoLength)
 
@@ -64,8 +70,29 @@ def test_same_chunks_fewer_calls():
     assert sum(map(len, fs_calls)) * 2 < sum(map(len, lc_calls))
 
 
-def test_cache_does_not_outlive_the_call():
-    s = FS(chunk_size=40, chunk_overlap=8, length_function=fake_tokenizer())
+def test_long_pieces_are_not_remembered():
+    # Words are kept across calls (that's where the time goes on many small
+    # documents); longer pieces would only hold on to the text.
+    calls = []
+    s = FS(chunk_size=40, chunk_overlap=8, length_function=fake_tokenizer(calls))
+    s.split_text(TEXT)
+    first = list(calls)
+    calls.clear()
+    s.split_text(TEXT)
+    assert set(calls) == {c for c in first if len(c) > 32}
+
+
+@pytest.mark.parametrize("bad", [-1, "3", None, 1.5])
+def test_bad_length_raises(bad):
+    from fast_text_splitter import RecursiveSplitter
+
+    with pytest.raises((TypeError, OverflowError, ValueError)):
+        RecursiveSplitter(chunk_size=5, chunk_overlap=0, length_function=lambda t: bad).split_text("a b")
+
+
+def test_memo_is_cleared_on_langchains_path():
+    s = FS(chunk_size=40, chunk_overlap=8, length_function=fake_tokenizer(),
+           separators=[r"[.]\s*\b", ""], is_separator_regex=True)
     s.split_text(TEXT)
     assert s._memo.cache == {}
     with pytest.raises(ValueError, match="disallowed special token"):
@@ -126,6 +153,22 @@ def test_real_tiktoken():
     assert fs.split_text(TEXT) == LC.from_tiktoken_encoder(**kw).split_text(TEXT)
 
 
+@settings(max_examples=800, deadline=None)
+@given(
+    text=st.text(alphabet="ab \n#=-*.", max_size=500),
+    language=st.sampled_from(["markdown", "python", "latex", "rst"]),
+    chunk_size=st.integers(1, 40),
+    overlap_frac=st.floats(0, 0.9),
+    keep=st.sampled_from([True, False, "start", "end"]),
+)
+def test_fuzz_languages_match_langchain(text, language, chunk_size, overlap_frac, keep):
+    kw = dict(chunk_size=chunk_size, chunk_overlap=int(chunk_size * overlap_frac),
+              separators=LC.get_separators_for_language(language), is_separator_regex=True, keep_separator=keep)
+    fs = FS(length_function=fake_tokenizer(), **kw)
+    assert fs._fast is not None
+    assert fs.split_text(text) == LC(length_function=fake_tokenizer(), **kw).split_text(text)
+
+
 def _docs(documents):
     return [(d.page_content, d.metadata) for d in documents]
 
@@ -146,7 +189,7 @@ def test_python_path_create_documents(length_function, start_index):
              {"i": 1}, {"tags": ["x", "y"], "nested": {"k": 1}}, {"n": None}]
     lc = LC(length_function=make(), **kw)
     fs = FS(length_function=make(), **kw)
-    assert fs._fast is None
+    assert (fs._fast is None) == (length_function == "words")
     a = lc.create_documents(texts, metas)
     b = fs.create_documents(texts, metas)
     assert _docs(a) == _docs(b)

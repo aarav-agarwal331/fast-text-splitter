@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -97,9 +98,18 @@ struct Span {
     std::size_t size() const { return e - b; }
 };
 
+// How long a piece is, when that isn't its number of characters (token
+// counting). `piece` measures input[b, e); `text` measures a join separator.
+// The bindings call back into Python, so the caller must hold the GIL.
+struct LengthFn {
+    std::function<std::size_t(const Span&)> piece;
+    std::function<std::size_t(const std::u32string&)> text;
+};
+
 // An output chunk. Almost always a span of the input. Only when pieces have
 // to be re-joined with a separator that was not originally between them
-// (keep_separator=False after repeated separators) do we build a new string.
+// (keep_separator=False after repeated separators) do we build a new string;
+// `span` is then the part of the input the chunk was made from.
 struct Chunk {
     Span span{0, 0};
     bool owned = false;
@@ -150,7 +160,9 @@ public:
     explicit RecursiveSplitter(Options opts);
 
     // kind is 1, 2 or 4 (bytes per code point), as in PyUnicode_KIND.
-    std::vector<Chunk> split(int kind, const void* data, std::size_t length) const;
+    // `measure` is null for plain character counts.
+    std::vector<Chunk> split(int kind, const void* data, std::size_t length,
+                             const LengthFn* measure = nullptr) const;
 
     const Options& options() const { return opts_; }
 
@@ -158,7 +170,7 @@ private:
     Options opts_;
     std::vector<Separator> seps_;
 
-    template <class C> friend class Run;
+    template <class C, bool Measured> friend class Run;
 };
 
 }  // namespace fastsplit
