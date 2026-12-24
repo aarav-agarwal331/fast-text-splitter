@@ -19,7 +19,13 @@ Text splitters for RAG, in C++. Drop-ins for **LangChain**, **LlamaIndex** and *
 pip install fast-text-splitter
 ```
 
-Prebuilt wheels for Linux, macOS and Windows (x86_64 and ARM), CPython 3.9 to 3.15 including free-threaded 3.14t and 3.15t, so there's nothing to compile.
+or, on x86_64 Linux, Windows and Intel Macs, from conda-forge:
+
+```bash
+conda install -c conda-forge fast-text-splitter
+```
+
+The PyPI wheels cover Linux, macOS and Windows (x86_64 and ARM), CPython 3.9 to 3.15 including free-threaded 3.14t and 3.15t, so there's nothing to compile.
 
 ```python
 # before
