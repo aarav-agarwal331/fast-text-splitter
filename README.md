@@ -19,7 +19,7 @@ Text splitters for RAG, in C++. Drop-ins for **LangChain**, **LlamaIndex** and *
 pip install fast-text-splitter
 ```
 
-or, on x86_64 Linux, Windows and Intel Macs, from conda-forge:
+or, on x86_64 Linux, Windows and macOS (Intel and Apple Silicon), from conda-forge:
 
 ```bash
 conda install -c conda-forge fast-text-splitter

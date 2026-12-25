@@ -104,7 +104,7 @@ The module declares that it doesn't need the GIL. Splitters don't change after c
 ## 10. What's next (good issues to open yourself)
 
 - Token counting beyond the cache: count tokens in C++ for tiktoken's encodings. Threads don't help (measured 2026-12-19, tiktoken 0.14, CPython 3.15 with the GIL, 18 cores): with the memo, the text is tokenized only ~1.03 times, so what's left is tiktoken's own speed, and counting the pieces on a thread pool was no faster with 2–4 workers and slower with 8–18, for `ThreadPoolExecutor` over LangChain's helper and for tiktoken's own `encode_ordinary_batch` alike. A version that counted each level of pieces ahead of time on a pool made `split_texts` 1.4–2.6x slower, so it was dropped.
-- VB6 at 1000/200 is still the slowest language (2.8x). The profile is now dominated by `memchr` and by building the output strings. Building the newline index with one vectorised pass, instead of one `memchr` call per line, is the next thing to try.
+- VB6 at 1000/200 is still the slowest language (2.8x). The profile is now dominated by `memchr` and by building the output strings. Building the newline index with one vectorised pass, instead of one `memchr` call per line, is not worth it (measured 2026-12-25, Apple Silicon, one thread): on 4.5 MB of VB6 with 119k lines, comparing 64 characters at a time took 0.90 ms instead of 1.09 ms, out of a 5.6 ms split. Python source gave the same picture (1.26 ms instead of 1.50 ms, out of 5.0 ms).
 - A SIMD search for the multi-character separators.
 
 ## The 2-minute video
