@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Types for `RecursiveSplitter`.** The package said it was typed, but the C++ class had no type information, so type checkers saw `Any` and editors couldn't complete its arguments. A misspelled argument such as `chunk_sise=` passed `mypy --strict`. It is now reported. The drop-in classes already had types.
+
 ## 0.3.1 (2026-12-22)
 
 - **`add_start_index="exact"`** in the LangChain drop-in sets `start_index` to the position each chunk was cut from. With `add_start_index=True`, LangChain searches for the chunk afterwards and treats a token overlap as characters, so with token sizes `start_index` is often -1 ([langchain#29884](https://github.com/langchain-ai/langchain/issues/29884)). On 625 Markdown and text files at 512/64 `cl100k_base` tokens, 1,396 of 4,485 were wrong. `True` still gives LangChain's numbers.
