@@ -73,3 +73,27 @@ def test_token_counter(way):
     tok.pre_tokenizer = tokenizers.pre_tokenizers.Whitespace()
     s = RecursiveSplitter(chunk_size=8, chunk_overlap=2, length_function=token_counter(tok))
     assert split(way(s)) == split(s)
+
+
+@pytest.mark.parametrize("setting", ["truncation", "padding", "both"])
+def test_token_counter_ignores_truncation_and_padding(setting):
+    tokenizers = pytest.importorskip("tokenizers")
+    from fast_text_splitter import token_counter
+
+    tok = tokenizers.Tokenizer(tokenizers.models.WordLevel({"[UNK]": 0}, unk_token="[UNK]"))
+    tok.pre_tokenizer = tokenizers.pre_tokenizers.Whitespace()
+    want = [token_counter(tok)(t) for t in ("One", TEXT)]
+    if hasattr(tok, "enable_truncation"):
+        if setting != "padding":
+            tok.enable_truncation(4)
+        if setting != "truncation":
+            tok.enable_padding(length=4)
+    else:  # tokenizers 1.0
+        if setting != "padding":
+            tok.truncation = tokenizers.Truncation(max_length=4)
+        if setting != "truncation":
+            tok.padding = tokenizers.Padding(length=4)
+    before = tok.truncation, tok.padding
+    count = token_counter(tok)
+    assert [count(t) for t in ("One", TEXT)] == want
+    assert (tok.truncation, tok.padding) == before  # the caller's tokenizer is unchanged

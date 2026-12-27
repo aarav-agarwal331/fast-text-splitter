@@ -11,6 +11,7 @@ Chunk sizes in tokens instead of characters:
 
 from __future__ import annotations
 
+import copy
 from functools import partial
 from typing import Any, Callable
 
@@ -29,12 +30,17 @@ def _count_encoded(tokenizer: Any, text: str) -> int:
     return len(tokenizer.encode(text, add_special_tokens=False))
 
 
+def _count_compiled(tokenizer: Any, text: str) -> int:
+    return len(tokenizer.encode(text, add_special_tokens=False, truncation=None, padding=None))
+
+
 def token_counter(tokenizer: Any = "o200k_base") -> Callable[[str], int]:
     """A ``length_function`` that counts tokens.
 
     ``tokenizer`` is a tiktoken encoding name or Encoding, a Hugging Face
     ``tokenizers.Tokenizer``, or a ``transformers`` tokenizer. Special tokens
     in the text are counted as ordinary text by tiktoken, and none are added.
+    Truncation and padding set on a ``tokenizers.Tokenizer`` are ignored.
     """
     if isinstance(tokenizer, str):
         import tiktoken
@@ -44,6 +50,14 @@ def token_counter(tokenizer: Any = "o200k_base") -> Callable[[str], int]:
         return partial(_count_ordinary, tokenizer)
     if not hasattr(tokenizer, "encode") and hasattr(tokenizer, "compile"):  # tokenizers 1.0
         tokenizer = tokenizer.compile()
+    # The tokenizer.json of some embedding models cuts and pads every text to a
+    # fixed length, so every count would be that length. Turn both off.
+    if type(tokenizer).__name__ == "CompiledTokenizer":  # tokenizers 1.0
+        return partial(_count_compiled, tokenizer)
+    if getattr(tokenizer, "truncation", None) or getattr(tokenizer, "padding", None):
+        tokenizer = copy.deepcopy(tokenizer)  # the caller's keeps its settings
+        tokenizer.no_truncation()
+        tokenizer.no_padding()
     if hasattr(tokenizer, "encode"):  # tokenizers, transformers
         return partial(_count_encoded, tokenizer)
     raise TypeError(f"don't know how to count tokens with {type(tokenizer).__name__}")
