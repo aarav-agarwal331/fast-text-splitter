@@ -237,3 +237,17 @@ def test_fuzz_create_documents_matches_langchain(texts, chunk_size, overlap_frac
     metas = [{"i": i, "s": "x"} for i in range(len(texts))]
     assert (_docs(FS(length_function=fake_tokenizer(), **kw).create_documents(texts, metas))
             == _docs(LC(length_function=fake_tokenizer(), **kw).create_documents(texts, metas)))
+
+
+def test_token_counter_takes_a_model_name():
+    tiktoken = pytest.importorskip("tiktoken")
+    from fast_text_splitter import token_counter
+
+    try:
+        encoding = tiktoken.get_encoding("o200k_base")
+    except Exception as e:  # no network
+        pytest.skip(f"no encoding: {e}")
+    text = "Überprüfung: split this by tokens, 検索!"
+    assert token_counter("gpt-4o")(text) == len(encoding.encode_ordinary(text))
+    with pytest.raises(ValueError, match="'gpt-nope' is neither a tiktoken encoding nor a model"):
+        token_counter("gpt-nope")

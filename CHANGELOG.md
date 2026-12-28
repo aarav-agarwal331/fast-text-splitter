@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.3.2 (not released yet)
+
+- **`token_counter` takes model names**, such as `token_counter("gpt-4o")`. Before, only encoding names such as `"o200k_base"` worked, and a model name raised `ValueError`.
 
 - **Types for `RecursiveSplitter`.** The package said it was typed, but the C++ class had no type information, so type checkers saw `Any` and editors couldn't complete its arguments. A misspelled argument such as `chunk_sise=` passed `mypy --strict`. It is now reported. The drop-in classes already had types.
 

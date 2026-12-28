@@ -57,7 +57,7 @@ from fast_text_splitter import RecursiveSplitter, token_counter
 s = RecursiveSplitter(chunk_size=512, chunk_overlap=64, length_function=token_counter("o200k_base"))
 ```
 
-`token_counter` also takes a Hugging Face tokenizer, and `length_function` can be any function from `str` to `int` that always gives the same answer for the same string. The same rule as LangChain applies: chunk sizes are the sum of the pieces' token counts.
+`token_counter` also takes an OpenAI model name (`"gpt-4o"`) or a Hugging Face tokenizer, and `length_function` can be any function from `str` to `int` that always gives the same answer for the same string. The same rule as LangChain applies: chunk sizes are the sum of the pieces' token counts.
 
 Where did each chunk come from? `split_spans` gives exact offsets, for citations and highlighting:
 

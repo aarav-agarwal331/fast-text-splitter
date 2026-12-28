@@ -37,15 +37,26 @@ def _count_compiled(tokenizer: Any, text: str) -> int:
 def token_counter(tokenizer: Any = "o200k_base") -> Callable[[str], int]:
     """A ``length_function`` that counts tokens.
 
-    ``tokenizer`` is a tiktoken encoding name or Encoding, a Hugging Face
-    ``tokenizers.Tokenizer``, or a ``transformers`` tokenizer. Special tokens
-    in the text are counted as ordinary text by tiktoken, and none are added.
+    ``tokenizer`` is the name of a tiktoken encoding or of an OpenAI model
+    ("gpt-4o"), a tiktoken Encoding, a Hugging Face ``tokenizers.Tokenizer``,
+    or a ``transformers`` tokenizer. Special tokens in the text are counted as
+    ordinary text by tiktoken, and none are added.
     Truncation and padding set on a ``tokenizers.Tokenizer`` are ignored.
     """
     if isinstance(tokenizer, str):
         import tiktoken
 
-        tokenizer = tiktoken.get_encoding(tokenizer)
+        name = tokenizer
+        if name in tiktoken.list_encoding_names():
+            tokenizer = tiktoken.get_encoding(name)
+        else:
+            try:
+                tokenizer = tiktoken.encoding_for_model(name)
+            except KeyError:
+                raise ValueError(
+                    f"{name!r} is neither a tiktoken encoding nor a model it knows. "
+                    "For a Hugging Face model, pass its tokenizer."
+                ) from None
     if hasattr(tokenizer, "encode_ordinary"):  # tiktoken
         return partial(_count_ordinary, tokenizer)
     if not hasattr(tokenizer, "encode") and hasattr(tokenizer, "compile"):  # tokenizers 1.0
