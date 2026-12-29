@@ -6,6 +6,8 @@
 
 - **Types for `RecursiveSplitter`.** The package said it was typed, but the C++ class had no type information, so type checkers saw `Any` and editors couldn't complete its arguments. A misspelled argument such as `chunk_sise=` passed `mypy --strict`. It is now reported. The drop-in classes already had types.
 
+- **Faster with `keep_separator=False` when the text has blank lines.** Chunks whose pieces are joined again were rebuilt one character at a time. With `separators=["\n", " ", ""]` at 1000/200, 10 MB of Python source takes 27 ms instead of 64 ms (LangChain: 47 ms, so it was slower than LangChain before). The default separators hardly change. Same chunks and positions.
+
 - **Fixed: `token_counter` miscounted with tokenizers that truncate or pad.** The `tokenizer.json` of some embedding models does both. With `Tokenizer.from_pretrained("sentence-transformers/all-MiniLM-L6-v2")` every string counted as 128 tokens, so `chunk_size=256` gave chunks of a few characters. Both settings are now ignored when counting, and your tokenizer isn't changed. tiktoken, `transformers` tokenizers and `from_huggingface_tokenizer` were not affected.
 
 ## 0.3.1 (2026-12-22)

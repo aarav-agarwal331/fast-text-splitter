@@ -107,6 +107,8 @@ The module declares that it doesn't need the GIL. Splitters don't change after c
 - VB6 at 1000/200 is still the slowest language (2.8x). The profile is now dominated by `memchr` and by building the output strings. Building the newline index with one vectorised pass, instead of one `memchr` call per line, is not worth it (measured 2026-12-25, Apple Silicon, one thread): on 4.5 MB of VB6 with 119k lines, comparing 64 characters at a time took 0.90 ms instead of 1.09 ms, out of a 5.6 ms split. Python source gave the same picture (1.26 ms instead of 1.50 ms, out of 5.0 ms).
 - A SIMD search for the multi-character separators.
 
+- A drop-in for LangChain's `CharacterTextSplitter` is not worth it (measured 2026-12-29, one thread, 20 MB of Python source at 1000/200): with the default `"\n\n"` separator LangChain takes 32 ms and this core about 20 ms. LangChain is only slow there for separators that occur very often.
+
 ## The 2-minute video
 
 - **0:00 to 0:15.** A RAG ingestion script on a big corpus with LangChain's splitter. Show `htop` with one core busy.

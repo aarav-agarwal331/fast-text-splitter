@@ -444,25 +444,42 @@ private:
             contiguous = sp[i].b == sp[i - 1].e + gap;
         if (contiguous) { emit_span(Span{sp[a].b, sp[b - 1].e}); return; }
 
-        // `at` is where each character comes from in the input. Characters of a
-        // re-joined separator get the positions right after the previous piece.
-        Chunk c;
-        c.owned = true;
-        std::vector<std::size_t> at;
-        auto add = [&](char32_t x, std::size_t from) { c.text.push_back(x); at.push_back(from); };
+        const std::u32string none;
+        const std::u32string& join = o_.keep == KeepSeparator::None ? sep.join : none;
+        std::size_t total = (b - a - 1) * join.size();
+        for (std::size_t i = a; i < b; ++i) total += sp[i].e - sp[i].b;
+        std::u32string text;
+        text.reserve(total);
         for (std::size_t i = a; i < b; ++i) {
-            if (i > a && o_.keep == KeepSeparator::None)
-                for (std::size_t j = 0; j < sep.join.size(); ++j) add(sep.join[j], sp[i - 1].e + j);
-            for (std::size_t j = sp[i].b; j < sp[i].e; ++j) add(cp(d_[j]), j);
+            if (i > a) text += join;
+            const std::size_t n = sp[i].e - sp[i].b, at = text.size();
+            text.resize(at + n);
+            const C* from = d_ + sp[i].b;
+            char32_t* to = &text[at];
+            for (std::size_t j = 0; j < n; ++j) to[j] = cp(from[j]);
         }
-        std::size_t x = 0, y = c.text.size();
+        std::size_t x = 0, y = text.size();
         if (o_.strip_whitespace) {
-            while (x < y && is_py_space(c.text[x])) ++x;
-            while (y > x && is_py_space(c.text[y - 1])) --y;
+            while (x < y && is_py_space(text[x])) ++x;
+            while (y > x && is_py_space(text[y - 1])) --y;
         }
         if (x == y) return;
-        c.text = c.text.substr(x, y - x);
-        c.span = Span{at[x], std::max(at[y - 1] + 1, at[x])};
+        // Where the k-th character of `text` comes from in the input. Characters
+        // of a re-joined separator get the positions right after the previous piece.
+        auto origin = [&](std::size_t k) {
+            for (std::size_t i = a;; ++i) {
+                const std::size_t n = sp[i].e - sp[i].b + (i + 1 < b ? join.size() : 0);
+                if (k < n) return sp[i].b + k;
+                k -= n;
+            }
+        };
+        Chunk c;
+        c.owned = true;
+        c.span.b = origin(x);
+        c.span.e = std::max(origin(y - 1) + 1, c.span.b);
+        text.resize(y);
+        if (x) text.erase(0, x);
+        c.text = std::move(text);
         out_.push_back(std::move(c));
     }
 

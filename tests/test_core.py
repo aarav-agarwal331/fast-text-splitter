@@ -35,6 +35,18 @@ def test_split_spans_with_repeated_text():
     assert [(start, end) for _, start, end in spans] == [(i, i + 2) for i in range(0, 17, 3)]
 
 
+def test_split_spans_of_rejoined_pieces():
+    # Repeated separators are dropped here, so chunks are rebuilt, not sliced.
+    def spans(text, **kw):
+        s = RecursiveSplitter(chunk_overlap=0, separators=["\n"], keep_separator=False, **kw)
+        return s.split_spans(text)
+
+    text = "  a\n\n\nb中  \n\n\n\nc"
+    assert spans(text, chunk_size=8) == [("a\nb中", 2, 8), ("c", 14, 15)]
+    assert spans(text, chunk_size=8, strip_whitespace=False) == [("  a\nb中  ", 0, 10), ("c", 14, 15)]
+    assert spans("ab\n\n \n\ncd", chunk_size=4) == [("ab", 0, 2), ("cd", 7, 9)]
+
+
 def words(text):
     return len(text.split())
 
