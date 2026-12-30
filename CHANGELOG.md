@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.2 (not released yet)
+## 0.3.2 (2026-12-30)
 
 - **`token_counter` takes model names**, such as `token_counter("gpt-4o")`. Before, only encoding names such as `"o200k_base"` worked, and a model name raised `ValueError`.
 

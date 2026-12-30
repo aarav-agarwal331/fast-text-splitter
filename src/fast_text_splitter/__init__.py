@@ -18,7 +18,7 @@ from typing import Any, Callable
 from ._core import RecursiveSplitter
 
 __all__ = ["RecursiveSplitter", "token_counter"]
-__version__ = "0.3.1"
+__version__ = "0.3.2"
 
 
 # Module-level functions, so a splitter that counts tokens can be pickled.
