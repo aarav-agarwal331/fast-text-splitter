@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Lookbehind separators run in C++**, such as `(?<=\. )` and `(?<=[.!?])\s+` for splitting after a sentence. They used to fall back to LangChain. On 11.6 MB of generated English on one thread, they are 4 to 5x faster than LangChain at 1000/200 and 5 to 14x at 200/20. Patterns that only match between characters, such as `(?=[A-Z])`, work too. Same chunks as LangChain.
+
 ## 0.3.2 (2026-12-30)
 
 - **`token_counter` takes model names**, such as `token_counter("gpt-4o")`. Before, only encoding names such as `"o200k_base"` worked, and a model name raised `ValueError`.

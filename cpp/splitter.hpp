@@ -54,15 +54,16 @@ struct CharClass {
 
 // A regex separator, as a tiny program for a backtracking matcher with the
 // same priorities as Python's re (greedy / lazy repeats of one character,
-// ordered alternation, lookaheads). Python's own parser builds it (see
+// ordered alternation, lookaheads, lookbehinds). Python's own parser builds it (see
 // _compile_separator in langchain.py); anything it can't express stays on
 // LangChain's code.
 struct Node {
-    enum Type { Class, Alt, NotAhead, Ahead } type = Class;
+    enum Type { Class, Alt, NotAhead, Ahead, NotBehind, Behind } type = Class;
     CharClass cc;                                // Class
     std::size_t min = 1, max = 1;                // Class: repeat bounds; max may be npos
     bool greedy = true;                          // Class
-    std::vector<std::vector<Node>> alts;         // Alt: alternatives; lookaheads: alts[0]
+    std::vector<std::vector<Node>> alts;         // Alt: alternatives; lookarounds: alts[0]
+    std::size_t width = 0;                       // lookbehinds: how far back alts[0] starts
 };
 
 // How a separator matches. Most are plain text. Regex separators from
@@ -128,7 +129,8 @@ struct Separator {
     bool join_is_match = true;  // join == matched text, so re-joined pieces are a span of the input
     SepKind kind = SepKind::Literal;
     std::vector<Node> pattern;
-    std::size_t min_len = 0;     // Pattern: shortest possible match (always > 0)
+    std::size_t min_len = 0;     // Pattern: shortest possible match. 0 means every match is empty:
+                                 // a cut between two characters, such as "(?<=\. )"
     // Pattern: literal text every match starts with ("\nElseIf" for
     // "\nElseIf\s+"), per string width, so the search can jump between its
     // occurrences with find(). Empty if the pattern starts with a class.
@@ -136,6 +138,12 @@ struct Separator {
     std::u16string prefix16;
     std::string prefix8;
     bool prefix_fits8 = true, prefix_fits16 = true;
+    // Pattern: the literal text a leading lookbehind asks for (". " for
+    // "(?<=\. )"), so the search can jump between its occurrences.
+    std::u32string behind32;
+    std::u16string behind16;
+    std::string behind8;
+    bool behind_fits8 = true, behind_fits16 = true;
     // Pattern: which characters can come right after the prefix (a superset,
     // from the classes that can be first there). Most candidate positions in
     // VB6 code ("\n" followed by indentation) fail this one table lookup

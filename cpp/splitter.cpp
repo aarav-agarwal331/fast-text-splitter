@@ -85,6 +85,26 @@ std::size_t min_length(const std::vector<Node>& seq) {
     return n;
 }
 
+// Can the node list only match empty text?
+bool always_empty(const std::vector<Node>& seq) {
+    for (const Node& nd : seq) {
+        if (nd.type == Node::Class && nd.max > 0) return false;
+        if (nd.type == Node::Alt)
+            for (const auto& alt : nd.alts)
+                if (!always_empty(alt)) return false;
+    }
+    return true;
+}
+
+// The one character a node matches, if there is only one.
+bool literal(const Node& f, char32_t& c) {
+    if (f.type != Node::Class || f.min != 1 || f.max != 1 || f.cc.negate || f.cc.space ||
+        f.cc.ranges.size() != 1 || f.cc.ranges[0].first != f.cc.ranges[0].second)
+        return false;
+    c = f.cc.ranges[0].first;
+    return true;
+}
+
 // Collect the classes that can match the first character consumed from
 // seq[i:] followed by `then` (a stack of continuations). Returns false if that
 // whole program can match without consuming anything.
@@ -103,7 +123,7 @@ bool first_classes(const std::vector<Node>& seq, std::size_t i,
             for (const auto& alt : nd.alts) all = first_classes(alt, 0, rest, out) && all;
             return all;
         }
-        // Lookaheads consume nothing; skipping them only widens the set.
+        // Lookarounds consume nothing; skipping them only widens the set.
     }
     if (then.empty()) return false;
     auto up = then;
@@ -226,8 +246,8 @@ private:
     }
 
     // Leftmost match, tried start by start with re's priorities, like
-    // re.search on the substring: nothing (lookaheads included) can see past
-    // span.e, because LangChain calls re on the piece, not the whole text.
+    // re.search on the substring: nothing (lookarounds included) can see outside
+    // the span, because LangChain calls re on the piece, not the whole text.
     std::size_t find_pattern(const Span& span, const Separator& sep, std::size_t from, std::size_t& len) const {
         const Cont top{&sep.pattern, 0, nullptr};
         View pre;
@@ -238,10 +258,25 @@ private:
         auto try_at = [&](std::size_t i) {
             if (sep.use_first && !sep.may_start(cp(d_[i + plen]))) return false;
             std::size_t end;
-            if (!match(&top, i, span.e, end)) return false;
+            if (!match(&top, i, span, end)) return false;
             len = end - i;
             return true;
         };
+        View behind;
+        if constexpr (sizeof(C) == 1) { if (!sep.behind_fits8) return npos; behind = View(sep.behind8); }
+        else if constexpr (sizeof(C) == 2) { if (!sep.behind_fits16) return npos; behind = View(sep.behind16); }
+        else behind = View(sep.behind32);
+        if (!behind.empty()) {
+            // The match starts right after an occurrence of this text, which
+            // may itself lie before `from`.
+            const std::size_t w = behind.size();
+            for (std::size_t at = from - std::min(w, from - span.b); at < span.e; ++at) {
+                at = find_in(span, at, behind);
+                if (at == npos || at + w + sep.min_len > span.e) return npos;
+                if (try_at(at + w)) return at + w;
+            }
+            return npos;
+        }
         if (indexable(pre)) {
             // Walk the newline list (see newlines()).
             for (auto it = nl_from(from); it != nl_.end(); ++it) {
@@ -274,7 +309,7 @@ private:
         const Cont* next;
     };
 
-    bool match(const Cont* k, std::size_t pos, std::size_t end, std::size_t& out) const {
+    bool match(const Cont* k, std::size_t pos, const Span& in, std::size_t& out) const {
         while (k && k->i == k->seq->size()) k = k->next;
         if (!k) { out = pos; return true; }
         const Node& nd = (*k->seq)[k->i];
@@ -282,29 +317,38 @@ private:
         switch (nd.type) {
             case Node::Class: {
                 std::size_t n = 0;
-                while (n < nd.max && pos + n < end && nd.cc.match(cp(d_[pos + n]))) ++n;
+                while (n < nd.max && pos + n < in.e && nd.cc.match(cp(d_[pos + n]))) ++n;
                 if (n < nd.min) return false;
                 if (nd.greedy) {
                     for (std::size_t c = n + 1; c-- > nd.min;)
-                        if (match(&rest, pos + c, end, out)) return true;
+                        if (match(&rest, pos + c, in, out)) return true;
                 } else {
                     for (std::size_t c = nd.min; c <= n; ++c)
-                        if (match(&rest, pos + c, end, out)) return true;
+                        if (match(&rest, pos + c, in, out)) return true;
                 }
                 return false;
             }
             case Node::Alt:
                 for (const auto& alt : nd.alts) {
                     const Cont sub{&alt, 0, &rest};
-                    if (match(&sub, pos, end, out)) return true;
+                    if (match(&sub, pos, in, out)) return true;
                 }
                 return false;
             case Node::NotAhead:
             case Node::Ahead: {
                 const Cont sub{&nd.alts[0], 0, nullptr};
                 std::size_t ignored;
-                if (match(&sub, pos, end, ignored) != (nd.type == Node::Ahead)) return false;
-                return match(&rest, pos, end, out);
+                if (match(&sub, pos, in, ignored) != (nd.type == Node::Ahead)) return false;
+                return match(&rest, pos, in, out);
+            }
+            case Node::NotBehind:
+            case Node::Behind: {
+                // Fixed width (re insists), so there's one place to start from.
+                const Cont sub{&nd.alts[0], 0, nullptr};
+                std::size_t ignored;
+                const bool found = pos - in.b >= nd.width && match(&sub, pos - nd.width, in, ignored);
+                if (found != (nd.type == Node::Behind)) return false;
+                return match(&rest, pos, in, out);
             }
         }
         return false;
@@ -324,6 +368,8 @@ private:
     //   End  : [p0 sep] [p1 sep] [p2]
     // Like re.split, the search for the next match starts where the last
     // match ended (matches never overlap; their length can vary).
+    // An empty match cuts between two characters, and the next search starts one
+    // character later.
     // `hit`/`len`: the first match, if the caller already found it (npos:
     // search for it here).
     std::vector<Piece> split_on(const Span& span, const Separator& sep,
@@ -351,7 +397,7 @@ private:
             push(span.b, hit == npos ? span.e : hit);
             while (hit != npos) {
                 std::size_t nlen = 0;
-                std::size_t nxt = find(span, sep, hit + len, nlen);
+                std::size_t nxt = find(span, sep, hit + std::max<std::size_t>(len, 1), nlen);
                 push(hit, nxt == npos ? span.e : nxt);
                 hit = nxt;
                 len = nlen;
@@ -362,7 +408,7 @@ private:
             if (o_.keep == KeepSeparator::End) push(pos, hit + len);
             else push(pos, hit);
             pos = hit + len;
-            hit = find(span, sep, pos, len);
+            hit = find(span, sep, hit + std::max<std::size_t>(len, 1), len);
         }
         push(pos, span.e);
         return out;
@@ -513,14 +559,27 @@ RecursiveSplitter::RecursiveSplitter(Options opts) : opts_(std::move(opts)) {
             if (sep.kind != SepKind::Literal) sep.join_is_match = false;
             if (sep.kind == SepKind::Pattern) {
                 sep.min_len = min_length(sep.pattern);
-                // A pattern that can match "" would need re.split's empty-match
-                // rules; the Python side never sends one.
-                if (sep.min_len == 0) throw std::invalid_argument("pattern separators must not match empty text");
+                // Patterns that match "" in some places and text in others would
+                // need all of re.split's empty-match rules; the Python side never
+                // sends one.
+                if (sep.min_len == 0 && !always_empty(sep.pattern))
+                    throw std::invalid_argument("pattern separators must match empty text always or never");
+                if (!sep.pattern.empty() && sep.pattern[0].type == Node::Behind) {
+                    char32_t c;
+                    for (const Node& f : sep.pattern[0].alts[0]) {
+                        if (!literal(f, c)) { sep.behind32.clear(); break; }
+                        sep.behind32.push_back(c);
+                    }
+                    for (char32_t b : sep.behind32) {
+                        if (b > 0xFF) sep.behind_fits8 = false;
+                        if (b > 0xFFFF) sep.behind_fits16 = false;
+                        sep.behind8.push_back(static_cast<char>(static_cast<unsigned char>(b)));
+                        sep.behind16.push_back(static_cast<char16_t>(b));
+                    }
+                }
                 for (const Node& f : sep.pattern) {
-                    if (!(f.type == Node::Class && f.min == 1 && f.max == 1 && !f.cc.negate && !f.cc.space &&
-                          f.cc.ranges.size() == 1 && f.cc.ranges[0].first == f.cc.ranges[0].second))
-                        break;
-                    char32_t c = f.cc.ranges[0].first;
+                    char32_t c;
+                    if (!literal(f, c)) break;
                     sep.prefix32.push_back(c);
                     if (c > 0xFF) sep.prefix_fits8 = false;
                     if (c > 0xFFFF) sep.prefix_fits16 = false;

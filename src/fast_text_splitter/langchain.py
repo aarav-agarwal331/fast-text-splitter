@@ -35,6 +35,7 @@ _AT_END = _P.AT_END
 #                                                              repeated min..max (-1: no limit)
 #   ("alt", [nodes, ...])                                      ordered alternation
 #   ("not", nodes) / ("ahead", nodes)                          lookaheads
+#   ("notbehind", nodes, width) / ("behind", nodes, width)     lookbehinds
 _Compiled = "tuple[str, None | str | list[tuple]]"
 
 _MAXREPEAT = _P.MAXREPEAT
@@ -98,12 +99,16 @@ def _nodes(tokens: Any, flags: int) -> list[tuple] | None:
             out.append(("alt", alts))
         elif op is _P.ASSERT_NOT or op is _P.ASSERT:
             direction, sub = av
-            if direction != 1:  # lookbehind
-                return None
             inner = _nodes(sub, flags)
             if inner is None:
                 return None
-            out.append(("not" if op is _P.ASSERT_NOT else "ahead", inner))
+            if direction == 1:
+                out.append(("not" if op is _P.ASSERT_NOT else "ahead", inner))
+            else:
+                width, longest = sub.getwidth()
+                if width != longest:  # re refuses these; let LangChain raise its error
+                    return None
+                out.append(("notbehind" if op is _P.ASSERT_NOT else "behind", inner, width))
         else:  # anchors, backreferences, \b, atomic groups, ...
             return None
     return out
@@ -119,6 +124,11 @@ def _min_len(nodes: list[tuple]) -> int:
     return n
 
 
+def _always_empty(nodes: list[tuple]) -> bool:
+    return all(nd[5] == 0 if nd[0] == "c" else all(map(_always_empty, nd[1])) if nd[0] == "alt" else True
+               for nd in nodes)
+
+
 def _compile_separator(pattern: str) -> _Compiled | None:
     r"""Turn one regex separator into something the C++ core can match exactly.
 
@@ -127,12 +137,13 @@ def _compile_separator(pattern: str) -> _Compiled | None:
     plain text. The rest use a small part of the regex language: escapes (R's
     ``\nlibrary\(``), character classes and ``.``, repeats of one character
     (Markdown's ``\n#{1,6} ``, RST's ``\n=+\n``), ``\s``, non-capturing
-    alternation and lookaheads (VB6's ``\n(?!End\s)(?:Public|...)\s+?Sub\s+``),
+    alternation, lookaheads and lookbehinds (VB6's ``\n(?!End\s)(?:Public|...)\s+?Sub\s+``),
     and the ``$`` anchor (LaTeX). The C++ side matches those with a
     backtracking matcher that tries options in the same order as ``re``, so it
     finds the same matches. We ask Python's own regex parser, so anything else
-    (repeated groups, lookbehinds, ``\w``, ``\b``, ``^``, flags like
-    ``(?i)``/``(?m)``, patterns that can match "") returns None and that
+    (repeated groups, ``\w``, ``\b``, ``^``, flags like
+    ``(?i)``/``(?m)``, patterns that match "" in some places and text in
+    others) returns None and that
     splitter stays on LangChain's code.
     """
     try:
@@ -150,7 +161,7 @@ def _compile_separator(pattern: str) -> _Compiled | None:
     if all(op is _P.LITERAL for op, _ in tokens):
         return "".join(chr(av) for _, av in tokens), None
     nodes = _nodes(tokens, flags)
-    if nodes is None or _min_len(nodes) == 0:
+    if nodes is None or (_min_len(nodes) == 0 and not _always_empty(nodes)):
         return None
     return pattern, nodes  # type: ignore[return-value]
 

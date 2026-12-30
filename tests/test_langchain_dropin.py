@@ -90,8 +90,8 @@ def test_compile_separator():
     assert _compile_separator("x(?=y)")[1] == [_c(120), ("ahead", [_c(121)])]
     alt = _compile_separator("\n(?:ab|cd)")[1]
     assert alt[0] == _c(10) and alt[1][0] == "alt"
-    for slow in ["(ab)", "(?:ab)+", "a*", "(?<=a)b", "\\w", "\\b", "(?i)abc", "(?m)$", "(?a)\\s",
-                 "^", "x$", "(?=x)", "a|", "\\S"]:
+    for slow in ["(ab)", "(?:ab)+", "a*", "(?<=a|bc)d", "(?<=\\w)a", "\\w", "\\b", "(?i)abc", "(?m)$", "(?a)\\s",
+                 "^", "x$", "(?=x)|a", "a|", "\\S"]:
         assert _compile_separator(slow) is None, slow
 
 
@@ -125,6 +125,37 @@ def test_regex_features_match_langchain(seps, text, keep):
             assert fast.split_text(text) == LC(**kw).split_text(text), (size, overlap)
 
 
+# Lookbehinds and patterns that only match "" (a cut between two characters).
+# "(?<=\\. )" is in LangChain's own docs.
+@pytest.mark.parametrize("keep", [True, False, "start", "end"])
+@pytest.mark.parametrize("pat", [
+    "(?<=\\. )", "(?<=[.!?])\\s+", "(?<=[.!?]) +(?=[A-Z])", "(?<!\\.) ", "(?=[A-Z])", "(?<=\n)(?=[A-Z])",
+    "(?<=\n\n)", "(?<=\u3002)", "(?<=😀)", "(?<!a)(?=b)", "(?<=aa)", "(?<=a)a", "(?<=)x", "(?<=(?:ab|cd))",
+])
+def test_lookbehinds_match_langchain(pat, keep):
+    texts = ["", ". ", "One. Two.  Three! Four? five. 6\n\nSeven. \nEight. ", "aaaa b aab. ab cdab x",
+             "\u6f22\u3002\u6f22\u5b57\u3002\u3002 A. B", "a😀b😀😀 C. D", "Aa. bB\n\n\nCc"]
+    for seps in ([pat], [pat, ""], ["\n\n", pat, " ", ""], [" ", pat]):
+        for size in (1, 2, 3, 5, 9, 20):
+            kw = dict(chunk_size=size, chunk_overlap=size // 3, separators=seps,
+                      is_separator_regex=True, keep_separator=keep)
+            assert FS(**kw)._fast is not None
+            for text in texts:
+                assert FS(**kw).split_text(text) == LC(**kw).split_text(text), (seps, size, text)
+
+
+@pytest.mark.parametrize("keep", [True, False, "start", "end"])
+def test_lookbehind_sees_only_the_piece(keep):
+    # LangChain runs re on the piece, so the "\n" or " " before it isn't there.
+    text = "aaaa\nbcab ab\nbbbb bab b"
+    for seps in (["\n", "(?<=\n)b", ""], ["\n", " ", "(?<= )b"], ["\n", "(?<!\n)b"], [" ", "(?<!\\s)(?=b)"]):
+        for size in range(1, 12):
+            kw = dict(chunk_size=size, chunk_overlap=0, separators=seps,
+                      is_separator_regex=True, keep_separator=keep)
+            assert FS(**kw)._fast is not None
+            assert FS(**kw).split_text(text) == LC(**kw).split_text(text), (seps, size)
+
+
 # Random small regexes built from the supported pieces, on text made of the
 # same characters. Checks the matcher against re itself (via LangChain).
 _ATOMS = ["a", "b", "\\n", " ", ".", "[ab]", "[^a]", "\\s"]
@@ -143,12 +174,19 @@ def regex_case(draw):
         if kind == "alt":
             alts = [seq(depth + 1) for _ in range(draw(st.integers(2, 3)))]
             return "(?:" + "|".join(alts) + ")"
+        if draw(st.booleans()):  # re wants a fixed width in a lookbehind
+            fixed = "".join(draw(st.lists(st.sampled_from(_ATOMS), min_size=1, max_size=3)))
+            return draw(st.sampled_from(["(?<!", "(?<="])) + fixed + ")"
         return draw(st.sampled_from(["(?!", "(?="])) + seq(depth + 1) + ")"
 
     def seq(depth):
         return "".join(piece(depth) for _ in range(draw(st.integers(1, 3))))
 
-    pat = "a" + seq(0)  # starts with a character, so it can't match ""
+    if draw(st.booleans()):
+        pat = "a" + seq(0)  # starts with a character, so it can't match ""
+    else:  # starts with (and may be nothing but) a lookaround
+        pat = draw(st.sampled_from(["(?<=a)", "(?<=a )", "(?<=[ab])", "(?<!b)", "(?=b)", "(?<=\\n)"]))
+        pat += draw(st.sampled_from(["", "(?!a)", "(?<!ab)"])) if draw(st.booleans()) else seq(0)
     # Where pat sits matters: later separators run on pieces of the text, and
     # re must not see (e.g. in a lookahead) past the end of the piece.
     seps = ["\n", " "]
@@ -168,8 +206,8 @@ def test_random_regexes_match_langchain(case):
     kw = dict(chunk_size=size, chunk_overlap=overlap, separators=seps,
               is_separator_regex=True, keep_separator=keep)
     fast = FS(**kw)
-    if fast._fast is None:  # e.g. a lookahead-only pattern; must still be right
-        assert _compile_separator(seps[0]) is None
+    if fast._fast is None:  # e.g. a pattern that only sometimes matches ""; must still be right
+        assert any(_compile_separator(sep) is None for sep in seps)
     assert fast.split_text(text) == LC(**kw).split_text(text)
 
 

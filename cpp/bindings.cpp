@@ -35,6 +35,7 @@ KeepSeparator parse_keep(const py::object& keep) {
 //   ("c", negate, [(lo, hi), ...], space, min, max, greedy)   max = -1: unbounded
 //   ("alt", [nodes, nodes, ...])
 //   ("not", nodes) / ("ahead", nodes)                          lookaheads
+//   ("notbehind", nodes, width) / ("behind", nodes, width)     lookbehinds
 std::vector<Node> parse_nodes(const py::handle& seq) {
     std::vector<Node> out;
     for (const py::handle& h : seq.cast<py::list>()) {
@@ -62,6 +63,10 @@ std::vector<Node> parse_nodes(const py::handle& seq) {
         } else if (tag == "not" || tag == "ahead") {
             nd.type = tag == "not" ? Node::NotAhead : Node::Ahead;
             nd.alts.push_back(parse_nodes(t[1]));
+        } else if (tag == "notbehind" || tag == "behind") {
+            nd.type = tag == "notbehind" ? Node::NotBehind : Node::Behind;
+            nd.alts.push_back(parse_nodes(t[1]));
+            nd.width = t[2].cast<std::size_t>();
         } else {
             throw py::value_error("unknown pattern node");
         }
