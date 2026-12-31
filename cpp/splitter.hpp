@@ -12,9 +12,11 @@
 //    index pairs and only build strings once, for the final chunks.
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -43,11 +45,29 @@ inline bool is_py_space(char32_t c) {
 struct CharClass {
     bool negate = false;
     bool space = false;  // also matches \s
-    std::vector<std::pair<char32_t, char32_t>> ranges;
-    bool match(char32_t c) const {
-        bool in = space && is_py_space(c);
-        for (const auto& r : ranges)
-            if (in || (c >= r.first && c <= r.second)) { in = true; break; }
+    std::vector<std::pair<char32_t, char32_t>> ranges;  // sorted, not overlapping (see finish)
+    bool low[256] = {};  // the answer for each code point below 256
+
+    // \w alone is more than 700 ranges, so look up Latin-1 in a table and use
+    // binary search for the rest. Call once the other members are set.
+    void finish() {
+        std::sort(ranges.begin(), ranges.end());
+        std::size_t n = 0;
+        for (const auto& r : ranges) {
+            if (n && r.first <= ranges[n - 1].second) ranges[n - 1].second = std::max(ranges[n - 1].second, r.second);
+            else ranges[n++] = r;
+        }
+        ranges.resize(n);
+        for (char32_t c = 0; c < 256; ++c) low[c] = search(c);
+    }
+    bool match(char32_t c) const { return c < 256 ? low[c] : search(c); }
+
+private:
+    bool search(char32_t c) const {
+        if (space && is_py_space(c)) return !negate;
+        auto it = std::upper_bound(ranges.begin(), ranges.end(), c,
+                                   [](char32_t x, const auto& r) { return x < r.first; });
+        const bool in = it != ranges.begin() && c <= std::prev(it)->second;
         return in != negate;
     }
 };
@@ -144,6 +164,9 @@ struct Separator {
     std::u16string behind16;
     std::string behind8;
     bool behind_fits8 = true, behind_fits16 = true;
+    // Pattern: starts with "(?m:^)", so only the start of a line can match and
+    // the search can walk the newline list.
+    bool line_start = false;
     // Pattern: which characters can come right after the prefix (a superset,
     // from the classes that can be first there). Most candidate positions in
     // VB6 code ("\n" followed by indentation) fail this one table lookup

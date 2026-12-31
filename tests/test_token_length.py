@@ -45,7 +45,7 @@ def test_token_length_function_is_memoised():
     assert isinstance(s._length_function, _MemoLength)
     # A regex the core can't handle: LangChain's code, memoised.
     s = FS(chunk_size=40, chunk_overlap=8, length_function=fake_tokenizer(),
-           separators=[r"\b", ""], is_separator_regex=True)
+           separators=[r"\B", ""], is_separator_regex=True)
     assert s._fast is None
     assert isinstance(s._length_function, _MemoLength)
 

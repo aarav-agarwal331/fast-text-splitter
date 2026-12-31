@@ -277,6 +277,16 @@ private:
             }
             return npos;
         }
+        if (sep.line_start && n_ <= UINT32_MAX) {
+            // The start of the piece counts as the start of a line.
+            if (from == span.b && from + sep.min_len <= span.e && try_at(from)) return from;
+            for (auto it = nl_from(from > span.b ? from - 1 : from); it != nl_.end(); ++it) {
+                const std::size_t i = std::size_t{*it} + 1;
+                if (i + sep.min_len > span.e) return npos;
+                if (try_at(i)) return i;
+            }
+            return npos;
+        }
         if (indexable(pre)) {
             // Walk the newline list (see newlines()).
             for (auto it = nl_from(from); it != nl_.end(); ++it) {
@@ -576,6 +586,14 @@ RecursiveSplitter::RecursiveSplitter(Options opts) : opts_(std::move(opts)) {
                         sep.behind8.push_back(static_cast<char>(static_cast<unsigned char>(b)));
                         sep.behind16.push_back(static_cast<char16_t>(b));
                     }
+                }
+                if (!sep.pattern.empty() && sep.pattern[0].type == Node::NotBehind) {
+                    // "(?m:^)" arrives as "(?<![^\n])".
+                    const auto& behind = sep.pattern[0].alts[0];
+                    sep.line_start = behind.size() == 1 && behind[0].type == Node::Class &&
+                                     behind[0].min == 1 && behind[0].max == 1 && behind[0].cc.negate &&
+                                     !behind[0].cc.space && behind[0].cc.ranges.size() == 1 &&
+                                     behind[0].cc.ranges[0] == std::pair<char32_t, char32_t>(U'\n', U'\n');
                 }
                 for (const Node& f : sep.pattern) {
                     char32_t c;

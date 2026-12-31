@@ -51,6 +51,7 @@ std::vector<Node> parse_nodes(const py::handle& seq) {
                                           static_cast<char32_t>(rr[1].cast<std::uint32_t>()));
             }
             nd.cc.space = t[3].cast<bool>();
+            nd.cc.finish();
             nd.min = t[4].cast<std::size_t>();
             auto mx = t[5].cast<long long>();
             nd.max = mx < 0 ? static_cast<std::size_t>(-1) : static_cast<std::size_t>(mx);

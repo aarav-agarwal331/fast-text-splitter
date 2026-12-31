@@ -11,7 +11,9 @@ and only replace split_text, the hot loop.
 from __future__ import annotations
 
 import copy
+import functools
 import re
+import sys
 from typing import Any
 
 from langchain_text_splitters import RecursiveCharacterTextSplitter as _LC
@@ -40,6 +42,24 @@ _Compiled = "tuple[str, None | str | list[tuple]]"
 
 _MAXREPEAT = _P.MAXREPEAT
 
+_CATEGORIES = {
+    _P.CATEGORY_DIGIT: r"\d", _P.CATEGORY_NOT_DIGIT: r"\D",
+    _P.CATEGORY_WORD: r"\w", _P.CATEGORY_NOT_WORD: r"\W",
+    _P.CATEGORY_SPACE: r"\s", _P.CATEGORY_NOT_SPACE: r"\S",
+}
+
+
+@functools.lru_cache(maxsize=None)
+def _category_ranges(category: str) -> tuple[tuple[int, int], ...]:
+    r"""The code points that ``\w``, ``\D``, ... match, as sorted ranges.
+
+    Which characters are letters or digits depends on the Unicode version of
+    the running Python, so we ask ``re`` itself instead of shipping a table.
+    Takes a few hundredths of a second, once per category.
+    """
+    text = "".join(map(chr, range(sys.maxunicode + 1)))
+    return tuple((m.start(), m.end() - 1) for m in re.finditer(f"{category}+", text))
+
 
 def _char_class(op: Any, av: Any, flags: int) -> tuple[bool, list[tuple[int, int]], bool] | None:
     """One character position as (negate, ranges, also_matches_\\s), or None."""
@@ -60,10 +80,32 @@ def _char_class(op: Any, av: Any, flags: int) -> tuple[bool, list[tuple[int, int
                 ranges.append(tuple(iav))
             elif iop is _P.CATEGORY and iav is _P.CATEGORY_SPACE:
                 space = True  # \s: same set as str.isspace() (Py_UNICODE_ISSPACE)
-            else:  # \w, \d, ... depend on Unicode tables; leave them to re
+            elif iop is _P.CATEGORY and iav in _CATEGORIES:
+                ranges.extend(_category_ranges(_CATEGORIES[iav]))
+            else:
                 return None
         return negate, ranges, space
     return None
+
+
+def _anchor(av: Any, flags: int) -> list[tuple] | None:
+    r"""``^``, ``$``, ``\A``, ``\Z`` and ``\b`` as lookarounds, or None."""
+    any_char = ("c", True, [], False, 1, 1, True)
+    not_newline = ("c", True, [(10, 10)], False, 1, 1, True)
+    if av is _P.AT_BEGINNING and flags & re.MULTILINE:
+        return [("notbehind", [not_newline], 1)]
+    if av is _P.AT_BEGINNING or av is _P.AT_BEGINNING_STRING:
+        return [("notbehind", [any_char], 1)]
+    if av is _P.AT_END and flags & re.MULTILINE:
+        return [("not", [not_newline])]
+    if av is _P.AT_END:  # the end, or just before a final "\n"
+        return [("ahead", [("c", False, [(10, 10)], False, 0, 1, True), ("not", [any_char])])]
+    if av is _P.AT_END_STRING:
+        return [("not", [any_char])]
+    if av is _P.AT_BOUNDARY:
+        word = [("c", False, list(_category_ranges(r"\w")), False, 1, 1, True)]
+        return [("alt", [[("behind", word, 1), ("not", word)], [("notbehind", word, 1), ("ahead", word)]])]
+    return None  # \B: what it does on "" depends on the Python version
 
 
 def _nodes(tokens: Any, flags: int) -> list[tuple] | None:
@@ -86,9 +128,11 @@ def _nodes(tokens: Any, flags: int) -> list[tuple] | None:
         elif op is _P.SUBPATTERN:
             group, add_flags, del_flags, sub = av
             # A capturing group would add items to LangChain's re.split output.
-            if group is not None or add_flags or del_flags:
+            if group is not None or (add_flags | del_flags) & (re.IGNORECASE | re.ASCII):
+                # (?a:...) too: in CPython (?a:\D) and (?a:\D+) disagree on
+                # which characters are digits.
                 return None
-            inner = _nodes(sub, flags)
+            inner = _nodes(sub, (flags | add_flags) & ~del_flags)
             if inner is None:
                 return None
             out.extend(inner)
@@ -109,7 +153,12 @@ def _nodes(tokens: Any, flags: int) -> list[tuple] | None:
                 if width != longest:  # re refuses these; let LangChain raise its error
                     return None
                 out.append(("notbehind" if op is _P.ASSERT_NOT else "behind", inner, width))
-        else:  # anchors, backreferences, \b, atomic groups, ...
+        elif op is _P.AT:
+            anchor = _anchor(av, flags)
+            if anchor is None:
+                return None
+            out.extend(anchor)
+        else:  # backreferences, atomic groups, ...
             return None
     return out
 
@@ -138,12 +187,12 @@ def _compile_separator(pattern: str) -> _Compiled | None:
     ``\nlibrary\(``), character classes and ``.``, repeats of one character
     (Markdown's ``\n#{1,6} ``, RST's ``\n=+\n``), ``\s``, non-capturing
     alternation, lookaheads and lookbehinds (VB6's ``\n(?!End\s)(?:Public|...)\s+?Sub\s+``),
-    and the ``$`` anchor (LaTeX). The C++ side matches those with a
+    and the ``$`` anchor (LaTeX). ``\w``, ``\d``, ``\b``, ``^`` and the scoped flags
+    ``(?m:...)`` and ``(?s:...)`` work too. The C++ side matches those with a
     backtracking matcher that tries options in the same order as ``re``, so it
     finds the same matches. We ask Python's own regex parser, so anything else
-    (repeated groups, ``\w``, ``\b``, ``^``, flags like
-    ``(?i)``/``(?m)``, patterns that match "" in some places and text in
-    others) returns None and that
+    (capturing or repeated groups, ``\B``, ``(?i:...)``, ``(?a:...)``, patterns that match ""
+    in some places and text in others) returns None and that
     splitter stays on LangChain's code.
     """
     try:
@@ -151,7 +200,10 @@ def _compile_separator(pattern: str) -> _Compiled | None:
     except Exception:  # invalid regex: let LangChain raise its own error
         return None
     flags = parsed.state.flags
-    if flags & (re.IGNORECASE | re.MULTILINE | re.ASCII | re.VERBOSE):
+    # LangChain searches for "(" + pattern + ")" when it keeps the separator,
+    # and there re raises an error for flags like "(?m)" (they have to come
+    # first). Scoped flags such as "(?m:^# )" are fine.
+    if flags & ~re.UNICODE:
         return None
     tokens = list(parsed)
     if not tokens:

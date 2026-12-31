@@ -17,10 +17,10 @@ def test_uses_cpp_path_by_default():
 
 
 def test_falls_back_for_regex_and_custom_length():
-    # \w depends on Unicode tables the C++ side doesn't have: stays on LangChain.
-    s = FS(chunk_size=50, chunk_overlap=0, separators=[r"\w+"], is_separator_regex=True)
+    # Ignoring case is not in the C++ matcher: stays on LangChain.
+    s = FS(chunk_size=50, chunk_overlap=0, separators=[r"(?i:the)"], is_separator_regex=True)
     assert s._fast is None
-    assert s.split_text(TEXT) == LC(chunk_size=50, chunk_overlap=0, separators=[r"\w+"],
+    assert s.split_text(TEXT) == LC(chunk_size=50, chunk_overlap=0, separators=[r"(?i:the)"],
                                     is_separator_regex=True).split_text(TEXT)
     words = FS(chunk_size=10, chunk_overlap=0, length_function=lambda t: len(t.split()))
     assert words._fast is None
@@ -80,7 +80,7 @@ def test_compile_separator():
     assert _compile_separator("$$")[1] == "$"
     assert _compile_separator("\n| ")[1] == [("c", False, [(10, 10), (32, 32)], False, 1, 1, True)]
     assert _compile_separator("RUN.")[1][-1] == _c(10, negate=True)
-    assert _compile_separator("(?s)RUN.")[1][-1] == _c(None, negate=True)
+    assert _compile_separator("(?s:RUN.)")[1][-1] == _c(None, negate=True)
     assert _compile_separator("[^a-c]")[1] == [_c(97, 99, negate=True)]
     # Repeats of one character, \s, lazy repeats, alternation, lookaheads.
     assert _compile_separator("\n#{1,6} ")[1] == [_c(10), _c(35, mx=6, mn=1), _c(32)]
@@ -90,8 +90,7 @@ def test_compile_separator():
     assert _compile_separator("x(?=y)")[1] == [_c(120), ("ahead", [_c(121)])]
     alt = _compile_separator("\n(?:ab|cd)")[1]
     assert alt[0] == _c(10) and alt[1][0] == "alt"
-    for slow in ["(ab)", "(?:ab)+", "a*", "(?<=a|bc)d", "(?<=\\w)a", "\\w", "\\b", "(?i)abc", "(?m)$", "(?a)\\s",
-                 "^", "x$", "(?=x)|a", "a|", "\\S"]:
+    for slow in ["(ab)", "(?:ab)+", "a*", "(?<=a|bc)d", "(?i)abc", "(?i:abc)", "(?a:\\D)", "(?m)^a", "(?=x)|a", "a|", "a\\B", "\\w*", "^|a"]:
         assert _compile_separator(slow) is None, slow
 
 
@@ -144,6 +143,36 @@ def test_lookbehinds_match_langchain(pat, keep):
                 assert FS(**kw).split_text(text) == LC(**kw).split_text(text), (seps, size, text)
 
 
+# Character categories and anchors, on letters and digits from several scripts.
+@pytest.mark.parametrize("keep", [True, False, "start", "end"])
+@pytest.mark.parametrize("pat", [
+    "\\d+\\. ", "\\w+", "\\W+", "\\D", "\\S+", "[\\w.]+", "[^\\w\\s]", "[^\\W\\d]", "[\\s\\d]",
+    "\\b", "\\bb", "(?<=\\w)\\s", "(?<=\\d)(?=\\D)",
+    "^", "^a", "\\Aa", "a$", "b\\Z", "a$\\n", "(?m:^)", "(?m:$)", "(?m:^#+ )", "(?m:^(?=\\d))", "(?m:^)a", "(?m:^)\\n", "(?<![^\\n]).", "(?m:\\.$)", "(?ms:^b.)", "\\n^",
+])
+def test_categories_and_anchors_match_langchain(pat, keep):
+    texts = ["", "a", "\n", "a\n", "ab ba\n\nb.\n# a\n## 12. b\n3. c", "a1 \u0661\u0662. \u6f22\u5b57 \xe9_\xb2 b\u3000c\x1cd\xaa",
+             "x\U0001d7d8\U0001f600 \U00020000a\nb\ud800"]
+    for seps in ([pat], [pat, ""], ["\n\n", pat, " ", ""], ["\n", pat]):
+        for size in (1, 2, 3, 5, 9, 20):
+            kw = dict(chunk_size=size, chunk_overlap=size // 3, separators=seps,
+                      is_separator_regex=True, keep_separator=keep)
+            assert FS(**kw)._fast is not None
+            for text in texts:
+                assert FS(**kw).split_text(text) == LC(**kw).split_text(text), (seps, size, text)
+
+
+@pytest.mark.parametrize("cat", ["\\d", "\\D", "\\w", "\\W", "\\s", "\\S"])
+def test_categories_match_re_on_every_character(cat):
+    # Every code point, in each of CPython's three string widths.
+    kw = dict(chunk_size=1, chunk_overlap=0, separators=[cat + "+"], is_separator_regex=True,
+              keep_separator=False, strip_whitespace=False)
+    assert FS(**kw)._fast is not None
+    for end in (0x100, 0x10000, 0x110000):
+        text = "".join(map(chr, range(end)))
+        assert FS(**kw).split_text(text) == LC(**kw).split_text(text)
+
+
 @pytest.mark.parametrize("keep", [True, False, "start", "end"])
 def test_lookbehind_sees_only_the_piece(keep):
     # LangChain runs re on the piece, so the "\n" or " " before it isn't there.
@@ -158,13 +187,16 @@ def test_lookbehind_sees_only_the_piece(keep):
 
 # Random small regexes built from the supported pieces, on text made of the
 # same characters. Checks the matcher against re itself (via LangChain).
-_ATOMS = ["a", "b", "\\n", " ", ".", "[ab]", "[^a]", "\\s"]
+_ATOMS = ["a", "b", "\\n", " ", ".", "[ab]", "[^a]", "\\s", "\\w", "\\W", "\\d", "[^\\w ]", "\\S"]
+_ANCHORS = ["^", "$", "\\b", "\\A", "\\Z"]
 
 
 @st.composite
 def regex_case(draw):
     def piece(depth):
-        kind = draw(st.sampled_from(["atom", "rep", "alt", "look"] if depth < 2 else ["atom", "rep"]))
+        kind = draw(st.sampled_from(["atom", "rep", "alt", "look", "anchor"] if depth < 2 else ["atom", "rep"]))
+        if kind == "anchor":
+            return draw(st.sampled_from(_ANCHORS))
         atom = draw(st.sampled_from(_ATOMS))
         if kind == "atom":
             return atom
@@ -185,14 +217,15 @@ def regex_case(draw):
     if draw(st.booleans()):
         pat = "a" + seq(0)  # starts with a character, so it can't match ""
     else:  # starts with (and may be nothing but) a lookaround
-        pat = draw(st.sampled_from(["(?<=a)", "(?<=a )", "(?<=[ab])", "(?<!b)", "(?=b)", "(?<=\\n)"]))
+        pat = draw(st.sampled_from(["(?<=a)", "(?<=a )", "(?<=[ab])", "(?<!b)", "(?=b)", "(?<=\\n)", "^", "\\b", "$"]))
         pat += draw(st.sampled_from(["", "(?!a)", "(?<!ab)"])) if draw(st.booleans()) else seq(0)
+    pat = draw(st.sampled_from(["%s", "%s", "(?m:%s)", "(?m:%s)", "(?ms:%s)"])) % pat
     # Where pat sits matters: later separators run on pieces of the text, and
     # re must not see (e.g. in a lookahead) past the end of the piece.
     seps = ["\n", " "]
     seps.insert(draw(st.integers(0, 2)), pat)
     seps.append("")
-    text = "".join(draw(st.lists(st.sampled_from(list("ab \n\t") + ["\u3000"]), max_size=60)))
+    text = "".join(draw(st.lists(st.sampled_from(list("ab1. \n\t") + ["\u3000", "\xe9", "\u0661"]), max_size=60)))
     size = draw(st.integers(1, 20))
     overlap = draw(st.integers(0, size))
     keep = draw(st.sampled_from([True, False, "start", "end"]))

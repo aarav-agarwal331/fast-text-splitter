@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **More regex separators run in C++**: `\w`, `\d`, `\W`, `\D`, `\S`, `\b`, `^`, `$`, `\A`, `\Z`, and the scoped flags `(?m:...)` and `(?s:...)`. So splitting before a Markdown heading with `(?m:^#{1,6} )`, or at numbered items with `\n\d+\. `, no longer falls back to LangChain. On 10 MB of generated text on one thread, heading and numbered-item patterns are 3 to 10x faster than LangChain at 1000/200 and 12 to 16x at 200/20. Same chunks as LangChain.
+
+- **Fixed: flags at the start of a separator**, such as `(?s)a.b`. On Python 3.11 and newer LangChain raises an error for these when it keeps the separator, and the drop-in accepted them. It now does what LangChain does. Scoped flags such as `(?s:a.b)` work in both.
+
 - **Lookbehind separators run in C++**, such as `(?<=\. )` and `(?<=[.!?])\s+` for splitting after a sentence. They used to fall back to LangChain. On 11.6 MB of generated English on one thread, they are 4 to 5x faster than LangChain at 1000/200 and 5 to 14x at 200/20. Patterns that only match between characters, such as `(?=[A-Z])`, work too. Same chunks as LangChain.
 
 ## 0.3.2 (2026-12-30)
