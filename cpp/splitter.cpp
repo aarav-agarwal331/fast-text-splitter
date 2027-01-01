@@ -76,6 +76,7 @@ std::size_t min_length(const std::vector<Node>& seq) {
     std::size_t n = 0;
     for (const Node& nd : seq) {
         if (nd.type == Node::Class) n += nd.min;
+        else if (nd.type == Node::Repeat) n += nd.min * min_length(nd.alts[0]);
         else if (nd.type == Node::Alt) {
             std::size_t best = npos;
             for (const auto& alt : nd.alts) best = std::min(best, min_length(alt));
@@ -85,10 +86,21 @@ std::size_t min_length(const std::vector<Node>& seq) {
     return n;
 }
 
+// Is there a repeated group that can match ""? It would repeat forever.
+bool empty_repeat(const std::vector<Node>& seq) {
+    for (const Node& nd : seq) {
+        if (nd.type == Node::Repeat && min_length(nd.alts[0]) == 0) return true;
+        for (const auto& alt : nd.alts)
+            if (empty_repeat(alt)) return true;
+    }
+    return false;
+}
+
 // Can the node list only match empty text?
 bool always_empty(const std::vector<Node>& seq) {
     for (const Node& nd : seq) {
         if (nd.type == Node::Class && nd.max > 0) return false;
+        if (nd.type == Node::Repeat && nd.max > 0 && !always_empty(nd.alts[0])) return false;
         if (nd.type == Node::Alt)
             for (const auto& alt : nd.alts)
                 if (!always_empty(alt)) return false;
@@ -115,6 +127,10 @@ bool first_classes(const std::vector<Node>& seq, std::size_t i,
         const Node& nd = seq[i];
         if (nd.type == Node::Class) {
             out.push_back(&nd.cc);
+            if (nd.min > 0) return true;
+        } else if (nd.type == Node::Repeat) {
+            // The group itself never matches "" (the constructor checks).
+            first_classes(nd.alts[0], 0, {}, out);
             if (nd.min > 0) return true;
         } else if (nd.type == Node::Alt) {
             auto rest = then;
@@ -336,6 +352,27 @@ private:
                     for (std::size_t c = nd.min; c <= n; ++c)
                         if (match(&rest, pos + c, in, out)) return true;
                 }
+                return false;
+            }
+            case Node::Repeat: {
+                // The group can match in only one way at each position, so the
+                // places where a repeat can end form a single list. A loop
+                // finds them, not recursion: there may be millions.
+                const Cont sub{&nd.alts[0], 0, nullptr};
+                std::size_t at = pos, end;
+                if (!nd.greedy) {
+                    for (std::size_t n = 0;; ++n, at = end) {
+                        if (n >= nd.min && match(&rest, at, in, out)) return true;
+                        if (n == nd.max || !match(&sub, at, in, end)) return false;
+                    }
+                }
+                std::vector<std::size_t> ends;  // where the rest may start
+                for (std::size_t n = 0;; ++n, at = end) {
+                    if (n >= nd.min) ends.push_back(at);
+                    if (n == nd.max || !match(&sub, at, in, end)) break;
+                }
+                for (std::size_t c = ends.size(); c-- > 0;)
+                    if (match(&rest, ends[c], in, out)) return true;
                 return false;
             }
             case Node::Alt:
@@ -568,6 +605,8 @@ RecursiveSplitter::RecursiveSplitter(Options opts) : opts_(std::move(opts)) {
             sep.pattern = opts_.specs[k].pattern;
             if (sep.kind != SepKind::Literal) sep.join_is_match = false;
             if (sep.kind == SepKind::Pattern) {
+                if (empty_repeat(sep.pattern))
+                    throw std::invalid_argument("a repeated group must not match empty text");
                 sep.min_len = min_length(sep.pattern);
                 // Patterns that match "" in some places and text in others would
                 // need all of re.split's empty-match rules; the Python side never

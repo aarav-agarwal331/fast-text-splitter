@@ -90,7 +90,12 @@ def test_compile_separator():
     assert _compile_separator("x(?=y)")[1] == [_c(120), ("ahead", [_c(121)])]
     alt = _compile_separator("\n(?:ab|cd)")[1]
     assert alt[0] == _c(10) and alt[1][0] == "alt"
-    for slow in ["(ab)", "(?:ab)+", "a*", "(?<=a|bc)d", "(?i)abc", "(?i:abc)", "(?a:\\D)", "(?m)^a", "(?=x)|a", "a|", "a\\B", "\\w*", "^|a"]:
+    assert _compile_separator("(?:ab)+")[1] == [("rep", [_c(97), _c(98)], 1, -1, True)]
+    assert _compile_separator("(?:\\r?\n){2,3}?")[1] == [("rep", [_c(13, mn=0), _c(10)], 2, 3, False)]
+    # Repeated groups that could match the same text in more than one way.
+    for slow in ["(?:a|ab)+", "(?:a+b?)+", "(?:\n\\s*)+", "(?:a*)+", "(?:\\s*\n){2,}", "(?:ab)*", "(?:(?:ab)*a)+", "(?:\\r\n|\n|\\r)+", "(ab)+"]:
+        assert _compile_separator(slow) is None, slow
+    for slow in ["(ab)", "a*", "(?<=a|bc)d", "(?i)abc", "(?i:abc)", "(?a:\\D)", "(?m)^a", "(?=x)|a", "a|", "a\\B", "\\w*", "^|a"]:
         assert _compile_separator(slow) is None, slow
 
 
@@ -141,6 +146,36 @@ def test_lookbehinds_match_langchain(pat, keep):
             assert FS(**kw)._fast is not None
             for text in texts:
                 assert FS(**kw).split_text(text) == LC(**kw).split_text(text), (seps, size, text)
+
+
+# Repeated groups.
+@pytest.mark.parametrize("keep", [True, False, "start", "end"])
+@pytest.mark.parametrize("pat", [
+    "(?:\\r?\\n){2,}", "(?:\\r?\\n)+", "(?:\\r\\n|\\n){2}", "\\n(?:[ \\t]*\\n)+", "(?:- ){3,}", "(?:ab)+?b", "(?:ab){1,2}",
+    "(?:ab)+a", "x(?:ab)*", "x(?:ab)*?b", "(?:ab){2,3}?(?=a)", "(?:\\w\\.)+", "(?:\\d+\\.)+ ", "(?:(?:ab)+c)+", "(?:ab(?!c))+",
+    "(?:(?<=a)b|a){2,}", "(?m:(?:^#.*\\n)+)", "(?<=(?:ab){2})c", "a(?:bc){0}", "(?:\\b\\w+ )+",
+])
+def test_repeated_groups_match_langchain(pat, keep):
+    texts = ["", "ab", "\n\n", "a\r\n\r\nb\n\nc\r\n\n\nd\re\r\rf\n", "a\n \t\n\n  \nb\n c", "x- - - y- - z- - - - w",
+             "abababb ab abab xababb xb abababcabc ababa", "1.2.3. U.S.A. a.b 10.20. c", "# a\n# b\nc\n# d\n",
+             "\u6f22\r\n\r\n\u5b57\U0001f600\n\nabab"]
+    for seps in ([pat], [pat, ""], ["\n\n", pat, " ", ""], [" ", pat]):
+        for size in (1, 2, 3, 5, 9, 20):
+            kw = dict(chunk_size=size, chunk_overlap=size // 3, separators=seps,
+                      is_separator_regex=True, keep_separator=keep)
+            assert FS(**kw)._fast is not None
+            for text in texts:
+                assert FS(**kw).split_text(text) == LC(**kw).split_text(text), (seps, size, text)
+
+
+def test_long_repeats_do_not_recurse():
+    # One match of a million repeats: a matcher that calls itself for each
+    # repeat runs out of stack here.
+    text = "a" + "\r\n" * 1_000_000 + "b"
+    for pat in ("(?:\\r?\\n){2,}", "(?:\\r?\\n)+?b"):
+        kw = dict(chunk_size=10, chunk_overlap=0, separators=[pat], is_separator_regex=True, keep_separator=False)
+        assert FS(**kw)._fast is not None
+        assert FS(**kw).split_text(text) == LC(**kw).split_text(text)
 
 
 # Character categories and anchors, on letters and digits from several scripts.
@@ -194,9 +229,11 @@ _ANCHORS = ["^", "$", "\\b", "\\A", "\\Z"]
 @st.composite
 def regex_case(draw):
     def piece(depth):
-        kind = draw(st.sampled_from(["atom", "rep", "alt", "look", "anchor"] if depth < 2 else ["atom", "rep"]))
+        kind = draw(st.sampled_from(["atom", "rep", "alt", "look", "anchor", "group"] if depth < 2 else ["atom", "rep"]))
         if kind == "anchor":
             return draw(st.sampled_from(_ANCHORS))
+        if kind == "group":
+            return "(?:" + seq(depth + 1) + ")" + draw(st.sampled_from(["+", "?", "*", "{1,3}", "{2}", "+?", "*?", "{2,}"]))
         atom = draw(st.sampled_from(_ATOMS))
         if kind == "atom":
             return atom

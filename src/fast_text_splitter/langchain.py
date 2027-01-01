@@ -35,6 +35,7 @@ _AT_END = _P.AT_END
 # C++ matcher:
 #   ("c", negate, [(lo, hi), ...], space, min, max, greedy)   one character class,
 #                                                              repeated min..max (-1: no limit)
+#   ("rep", nodes, min, max, greedy)                           a repeated group
 #   ("alt", [nodes, ...])                                      ordered alternation
 #   ("not", nodes) / ("ahead", nodes)                          lookaheads
 #   ("notbehind", nodes, width) / ("behind", nodes, width)     lookbehinds
@@ -117,14 +118,15 @@ def _nodes(tokens: Any, flags: int) -> list[tuple] | None:
             out.append(("c", cc[0], cc[1], cc[2], 1, 1, True))
         elif op is _P.MAX_REPEAT or op is _P.MIN_REPEAT:
             lo, hi, sub = av
-            sub = list(sub)
-            if len(sub) != 1:  # repeats of groups would need a real regex engine
+            sub, hi, greedy = list(sub), -1 if hi == _MAXREPEAT else hi, op is _P.MAX_REPEAT
+            cc = _char_class(*sub[0], flags) if len(sub) == 1 else None
+            if cc is not None:
+                out.append(("c", cc[0], cc[1], cc[2], lo, hi, greedy))
+                continue
+            inner = _nodes(sub, flags)
+            if inner is None or _min_len(inner) == 0 or not _one_way(inner):
                 return None
-            cc = _char_class(*sub[0], flags)
-            if cc is None:
-                return None
-            out.append(("c", cc[0], cc[1], cc[2], lo, -1 if hi is _MAXREPEAT or hi == _MAXREPEAT else hi,
-                        op is _P.MAX_REPEAT))
+            out.append(("rep", inner, lo, hi, greedy))
         elif op is _P.SUBPATTERN:
             group, add_flags, del_flags, sub = av
             # A capturing group would add items to LangChain's re.split output.
@@ -168,14 +170,96 @@ def _min_len(nodes: list[tuple]) -> int:
     for nd in nodes:
         if nd[0] == "c":
             n += nd[4]
+        elif nd[0] == "rep":
+            n += nd[2] * _min_len(nd[1])
         elif nd[0] == "alt":
             n += min(_min_len(a) for a in nd[1])
     return n
 
 
 def _always_empty(nodes: list[tuple]) -> bool:
-    return all(nd[5] == 0 if nd[0] == "c" else all(map(_always_empty, nd[1])) if nd[0] == "alt" else True
-               for nd in nodes)
+    for nd in nodes:
+        if nd[0] == "c" and nd[5] != 0:
+            return False
+        if nd[0] == "rep" and nd[3] != 0:  # the group itself never matches ""
+            return False
+        if nd[0] == "alt" and not all(map(_always_empty, nd[1])):
+            return False
+    return True
+
+
+_Ranges = "list[tuple[int, int]]"
+
+
+def _merged(ranges: Any) -> _Ranges:
+    out: list[tuple[int, int]] = []
+    for lo, hi in sorted(ranges):
+        if out and lo <= out[-1][1] + 1:
+            out[-1] = (out[-1][0], max(out[-1][1], hi))
+        else:
+            out.append((lo, hi))
+    return out
+
+
+def _class_ranges(nd: tuple) -> _Ranges:
+    """The code points one ("c", ...) node matches."""
+    _, negate, ranges, space, *_ = nd
+    found = _merged([*ranges, *(_category_ranges(r"\s") if space else ())])
+    if not negate:
+        return found
+    out, at = [], 0
+    for lo, hi in found:
+        if at < lo:
+            out.append((at, lo - 1))
+        at = hi + 1
+    if at <= sys.maxunicode:
+        out.append((at, sys.maxunicode))
+    return out
+
+
+def _first_chars(nodes: list[tuple]) -> _Ranges:
+    """The characters a match of ``nodes`` can start with (or a few more)."""
+    out: list[tuple[int, int]] = []
+    for nd in nodes:
+        if nd[0] == "c":
+            out += _class_ranges(nd)
+        elif nd[0] == "rep":
+            out += _first_chars(nd[1])
+        elif nd[0] == "alt":
+            for alt in nd[1]:
+                out += _first_chars(alt)
+        if _min_len([nd]) > 0:
+            break
+    return _merged(out)
+
+
+def _overlap(a: _Ranges, b: _Ranges) -> bool:
+    both = sorted(a + b)  # neither overlaps itself
+    return any(x[1] >= y[0] for x, y in zip(both, both[1:]))
+
+
+def _one_way(nodes: list[tuple]) -> bool:
+    r"""True if ``nodes`` can match in at most one way at any position.
+
+    Then a repeated group has only one list of places where each repeat ends,
+    and the matcher can walk it in a loop. ``\r?\n`` is fine, because what
+    follows ``\r?`` can't start with ``\r``. ``\n\s*`` isn't: ``\s*`` could stop early.
+    """
+    for i, nd in enumerate(nodes):
+        if nd[0] in ("c", "rep"):
+            if nd[0] == "rep" and not _one_way(nd[1]):
+                return False
+            lo, hi = (nd[4], nd[5]) if nd[0] == "c" else (nd[2], nd[3])
+            rest = nodes[i + 1:]
+            if lo != hi and (_min_len(rest) == 0 or _overlap(_first_chars([nd]), _first_chars(rest))):
+                return False
+        elif nd[0] == "alt" and not _always_empty([nd]):  # \b is one that is
+            firsts = [_first_chars(alt) for alt in nd[1]]
+            if not all(_min_len(alt) > 0 and _one_way(alt) for alt in nd[1]):
+                return False
+            if any(_overlap(a, b) for j, a in enumerate(firsts) for b in firsts[:j]):
+                return False
+    return True
 
 
 def _compile_separator(pattern: str) -> _Compiled | None:
@@ -188,11 +272,12 @@ def _compile_separator(pattern: str) -> _Compiled | None:
     (Markdown's ``\n#{1,6} ``, RST's ``\n=+\n``), ``\s``, non-capturing
     alternation, lookaheads and lookbehinds (VB6's ``\n(?!End\s)(?:Public|...)\s+?Sub\s+``),
     and the ``$`` anchor (LaTeX). ``\w``, ``\d``, ``\b``, ``^`` and the scoped flags
-    ``(?m:...)`` and ``(?s:...)`` work too. The C++ side matches those with a
+    ``(?m:...)`` and ``(?s:...)`` work too, and so do most repeated groups, such as
+    ``(?:\r?\n){2,}`` (see ``_one_way``). The C++ side matches those with a
     backtracking matcher that tries options in the same order as ``re``, so it
     finds the same matches. We ask Python's own regex parser, so anything else
-    (capturing or repeated groups, ``\B``, ``(?i:...)``, ``(?a:...)``, patterns that match ""
-    in some places and text in others) returns None and that
+    (capturing groups, ``\B``, ``(?i:...)``, ``(?a:...)``, repeated groups that can match
+    the same text in two ways, patterns that match "" in some places and text in others) returns None and that
     splitter stays on LangChain's code.
     """
     try:

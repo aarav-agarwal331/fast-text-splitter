@@ -74,15 +74,16 @@ private:
 
 // A regex separator, as a tiny program for a backtracking matcher with the
 // same priorities as Python's re (greedy / lazy repeats of one character,
-// ordered alternation, lookaheads, lookbehinds). Python's own parser builds it (see
+// repeated groups that can match in only one way, ordered alternation,
+// lookaheads, lookbehinds). Python's own parser builds it (see
 // _compile_separator in langchain.py); anything it can't express stays on
 // LangChain's code.
 struct Node {
-    enum Type { Class, Alt, NotAhead, Ahead, NotBehind, Behind } type = Class;
+    enum Type { Class, Repeat, Alt, NotAhead, Ahead, NotBehind, Behind } type = Class;
     CharClass cc;                                // Class
-    std::size_t min = 1, max = 1;                // Class: repeat bounds; max may be npos
-    bool greedy = true;                          // Class
-    std::vector<std::vector<Node>> alts;         // Alt: alternatives; lookarounds: alts[0]
+    std::size_t min = 1, max = 1;                // Class, Repeat: bounds; max may be npos
+    bool greedy = true;                          // Class, Repeat
+    std::vector<std::vector<Node>> alts;         // Alt: alternatives; Repeat, lookarounds: alts[0]
     std::size_t width = 0;                       // lookbehinds: how far back alts[0] starts
 };
 

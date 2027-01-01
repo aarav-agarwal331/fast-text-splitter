@@ -30,9 +30,19 @@ KeepSeparator parse_keep(const py::object& keep) {
     throw py::value_error("keep_separator must be True, False, 'start' or 'end'");
 }
 
+// min, max (-1: unbounded) and greedy, from t[at], t[at + 1] and t[at + 2].
+void bounds(Node& nd, const py::tuple& t, std::size_t at) {
+    nd.min = t[at].cast<std::size_t>();
+    auto mx = t[at + 1].cast<long long>();
+    nd.max = mx < 0 ? static_cast<std::size_t>(-1) : static_cast<std::size_t>(mx);
+    nd.greedy = t[at + 2].cast<bool>();
+    if (nd.max < nd.min) throw py::value_error("bad repeat bounds");
+}
+
 // A regex separator program, as built by _compile_separator in langchain.py.
 // Each node is one of
 //   ("c", negate, [(lo, hi), ...], space, min, max, greedy)   max = -1: unbounded
+//   ("rep", nodes, min, max, greedy)                           a repeated group
 //   ("alt", [nodes, nodes, ...])
 //   ("not", nodes) / ("ahead", nodes)                          lookaheads
 //   ("notbehind", nodes, width) / ("behind", nodes, width)     lookbehinds
@@ -52,11 +62,11 @@ std::vector<Node> parse_nodes(const py::handle& seq) {
             }
             nd.cc.space = t[3].cast<bool>();
             nd.cc.finish();
-            nd.min = t[4].cast<std::size_t>();
-            auto mx = t[5].cast<long long>();
-            nd.max = mx < 0 ? static_cast<std::size_t>(-1) : static_cast<std::size_t>(mx);
-            nd.greedy = t[6].cast<bool>();
-            if (nd.max < nd.min) throw py::value_error("bad repeat bounds");
+            bounds(nd, t, 4);
+        } else if (tag == "rep") {
+            nd.type = Node::Repeat;
+            nd.alts.push_back(parse_nodes(t[1]));
+            bounds(nd, t, 2);
         } else if (tag == "alt") {
             nd.type = Node::Alt;
             for (const py::handle& alt : t[1].cast<py::list>()) nd.alts.push_back(parse_nodes(alt));
