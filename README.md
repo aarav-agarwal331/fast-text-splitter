@@ -143,7 +143,7 @@ That's the point of the project, so it's tested hard. `tests/test_parity.py` use
 | `strip_whitespace` | yes |
 | `from_language(...)`, all 27 of LangChain's languages | yes (see below) |
 | `is_separator_regex=True` with escapes, `.`, `[...]`, `\s`, `\w`, `\d`, `\b`, repeats of one character (`+`, `*?`, `{1,6}`), `(?:a\|b)`, lookaheads, lookbehinds such as `(?<=\. )`, `^`, `$`, `(?m:^# )`, and repeated groups that can match in only one way, such as `(?:\r?\n){2,}` | yes |
-| `is_separator_regex=True` with anything else (capturing groups, other repeated groups such as `(?:\n\s*)+`, `\B`, other flags such as `(?i:...)`) | falls back to LangChain automatically |
+| `is_separator_regex=True` with anything else (capturing groups, other repeated groups such as `(?:\n\s*)+`, `\B`, other flags such as `(?a:...)`) | falls back to LangChain automatically |
 | `from_tiktoken_encoder(...)` / `from_huggingface_tokenizer(...)` | yes; each piece is tokenized once instead of ~3 times: about 2.7x faster |
 | any other custom `length_function` | falls back to LangChain automatically |
 

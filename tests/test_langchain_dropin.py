@@ -17,16 +17,18 @@ def test_uses_cpp_path_by_default():
 
 
 def test_falls_back_for_regex_and_custom_length():
-    # Ignoring case is not in the C++ matcher: stays on LangChain.
-    s = FS(chunk_size=50, chunk_overlap=0, separators=[r"(?i:the)"], is_separator_regex=True)
+    # Capturing groups are not in the C++ matcher: stays on LangChain.
+    s = FS(chunk_size=50, chunk_overlap=0, separators=[r"(the)"], is_separator_regex=True)
     assert s._fast is None
-    assert s.split_text(TEXT) == LC(chunk_size=50, chunk_overlap=0, separators=[r"(?i:the)"],
+    assert s.split_text(TEXT) == LC(chunk_size=50, chunk_overlap=0, separators=[r"(the)"],
                                     is_separator_regex=True).split_text(TEXT)
     words = FS(chunk_size=10, chunk_overlap=0, length_function=lambda t: len(t.split()))
     assert words._fast is None
 
 
 # --- from_language -----------------------------------------------------------
+
+import re
 
 import pytest
 from hypothesis import given, settings
@@ -95,7 +97,7 @@ def test_compile_separator():
     # Repeated groups that could match the same text in more than one way.
     for slow in ["(?:a|ab)+", "(?:a+b?)+", "(?:\n\\s*)+", "(?:a*)+", "(?:\\s*\n){2,}", "(?:ab)*", "(?:(?:ab)*a)+", "(?:\\r\n|\n|\\r)+", "(ab)+"]:
         assert _compile_separator(slow) is None, slow
-    for slow in ["(ab)", "a*", "(?<=a|bc)d", "(?i)abc", "(?i:abc)", "(?a:\\D)", "(?m)^a", "(?=x)|a", "a|", "a\\B", "\\w*", "^|a"]:
+    for slow in ["(ab)", "a*", "(?<=a|bc)d", "(?i)abc", "(?ia:abc)", "(?a:\\D)", "(?m)^a", "(?=x)|a", "a|", "a\\B", "\\w*", "^|a"]:
         assert _compile_separator(slow) is None, slow
 
 
@@ -220,6 +222,37 @@ def test_lookbehind_sees_only_the_piece(keep):
             assert FS(**kw).split_text(text) == LC(**kw).split_text(text), (seps, size)
 
 
+# Ignoring case.
+@pytest.mark.parametrize("keep", [True, False, "start", "end"])
+@pytest.mark.parametrize("pat", [
+    "(?i:\\nchapter )", "\\n(?i:chapter|section) \\d+", "(?im:^(?:chapter|part)\\b)", "(?i:<br\\s*/?>)", "(?i:k)", "(?i:[^k])",
+    "(?i:[a-f]{2})", "(?i:s(?-i:s))", "(?i:\u03c3)", "(?i:stra\xdfe)", "(?<=(?i:end))\\s", "(?i:x(?!y))", "(?i:(?:ab)+)", "(?i:\\w!)",
+])
+def test_ignoring_case_matches_langchain(pat, keep):
+    texts = ["", "intro\nChapter 1\nx\nCHAPTER 2\nsection 3 SECTION\nSeCtIoN 44 y", "a<br>b<BR/>c<Br />d< br>",
+             "kK\u212ak sS\u017fSs \u03c3\u03c2\u03a3 STRASSE Stra\xdfe STRA\u1e9eE", "End x END\ty end\nXy xz XZ abABaB Ab ABc w! W! !"]
+    for seps in ([pat], ["\n", pat, " ", ""]):
+        for size in (1, 2, 5, 9, 20):
+            kw = dict(chunk_size=size, chunk_overlap=size // 3, separators=seps,
+                      is_separator_regex=True, keep_separator=keep)
+            assert FS(**kw)._fast is not None
+            for text in texts:
+                assert FS(**kw).split_text(text) == LC(**kw).split_text(text), (seps, size, text)
+
+
+@pytest.mark.parametrize("cls", [
+    "k", "s", "i", "\u0130", "\u0131", "\u0345", "\u03b8", "\ufb05", "\u1e9e", "\xb5", "\u24d0", "\U00010428", "1", "\\n", "[^s]", "[a-z]", "[A-Z_]",
+    "[^a-z]", "[Z-a]", "[\u0370-\u03ff]", "[\\wx]", "\\W", "[^\\Wk]", "\\D", "[\\sk]", ".",
+])
+def test_ignoring_case_matches_the_same_characters_as_re(cls):
+    # Every code point, because a few match surprising ones (K and the Kelvin sign).
+    from fast_text_splitter.langchain import _class_ranges
+    (node,) = _compile_separator(f"(?i:{cls})")[1]
+    text = "".join(map(chr, range(0x110000)))
+    want = [(m.start(), m.end() - 1) for m in re.finditer(f"(?i:{cls})+", text)]
+    assert _class_ranges(node) == want
+
+
 # Random small regexes built from the supported pieces, on text made of the
 # same characters. Checks the matcher against re itself (via LangChain).
 _ATOMS = ["a", "b", "\\n", " ", ".", "[ab]", "[^a]", "\\s", "\\w", "\\W", "\\d", "[^\\w ]", "\\S"]
@@ -256,13 +289,13 @@ def regex_case(draw):
     else:  # starts with (and may be nothing but) a lookaround
         pat = draw(st.sampled_from(["(?<=a)", "(?<=a )", "(?<=[ab])", "(?<!b)", "(?=b)", "(?<=\\n)", "^", "\\b", "$"]))
         pat += draw(st.sampled_from(["", "(?!a)", "(?<!ab)"])) if draw(st.booleans()) else seq(0)
-    pat = draw(st.sampled_from(["%s", "%s", "(?m:%s)", "(?m:%s)", "(?ms:%s)"])) % pat
+    pat = draw(st.sampled_from(["%s", "%s", "(?m:%s)", "(?m:%s)", "(?ms:%s)", "(?i:%s)", "(?im:%s)"])) % pat
     # Where pat sits matters: later separators run on pieces of the text, and
     # re must not see (e.g. in a lookahead) past the end of the piece.
     seps = ["\n", " "]
     seps.insert(draw(st.integers(0, 2)), pat)
     seps.append("")
-    text = "".join(draw(st.lists(st.sampled_from(list("ab1. \n\t") + ["\u3000", "\xe9", "\u0661"]), max_size=60)))
+    text = "".join(draw(st.lists(st.sampled_from(list("abAB1. \n\t") + ["\u3000", "\xe9", "\u0661"]), max_size=60)))
     size = draw(st.integers(1, 20))
     overlap = draw(st.integers(0, size))
     keep = draw(st.sampled_from([True, False, "start", "end"]))

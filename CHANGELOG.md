@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Separators that ignore case run in C++**, such as `\n(?i:chapter|section) \d+` and `(?i:<br\s*/?>)`. They used to fall back to LangChain. On 10 MB of generated text on one thread (CPU time), the three patterns tested are 6 to 14x faster than LangChain at 1000/200 and 10 to 16x at 200/20. Same chunks as LangChain.
+
 - **Repeated groups run in C++**, such as `(?:\r?\n){2,}` for blank lines with Windows or Unix line endings, and `\n(?:[ \t]*\n)+`. They used to fall back to LangChain. On 10 MB of generated text on one thread (CPU time), these two are 4 to 15x faster than LangChain. Groups that could match the same text in more than one way, such as `(?:\n\s*)+`, still fall back. Same chunks as LangChain.
 
 - **More regex separators run in C++**: `\w`, `\d`, `\W`, `\D`, `\S`, `\b`, `^`, `$`, `\A`, `\Z`, and the scoped flags `(?m:...)` and `(?s:...)`. So splitting before a Markdown heading with `(?m:^#{1,6} )`, or at numbered items with `\n\d+\. `, no longer falls back to LangChain. On 10 MB of generated text on one thread, heading and numbered-item patterns are 3 to 10x faster than LangChain at 1000/200 and 12 to 16x at 200/20. Same chunks as LangChain.

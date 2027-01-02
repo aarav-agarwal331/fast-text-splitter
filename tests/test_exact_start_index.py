@@ -57,7 +57,7 @@ def test_unsupported_cases_say_so():
     with pytest.raises(ValueError, match="exact"):
         Fast(add_start_index="Exact")
     with pytest.raises(ValueError, match="separator regex"):
-        Fast(add_start_index="exact", separators=[r"(?i:x)"], is_separator_regex=True)
+        Fast(add_start_index="exact", separators=[r"(x)"], is_separator_regex=True)
 
     class Sub(Fast):
         def split_text(self, text):

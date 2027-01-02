@@ -23,8 +23,10 @@ from langchain_core.documents import Document
 from ._core import RecursiveSplitter
 
 try:  # Python 3.11+
+    import re._compiler as _sre_compile
     import re._parser as _sre_parse
 except ImportError:  # pragma: no cover - Python 3.9/3.10
+    import sre_compile as _sre_compile  # type: ignore[no-redef]
     import sre_parse as _sre_parse  # type: ignore[no-redef]
 
 _P = _sre_parse
@@ -62,8 +64,45 @@ def _category_ranges(category: str) -> tuple[tuple[int, int], ...]:
     return tuple((m.start(), m.end() - 1) for m in re.finditer(f"{category}+", text))
 
 
+@functools.lru_cache(maxsize=None)
+def _cased() -> str:
+    """Every character that has another case."""
+    out = []
+    for start in range(0, sys.maxunicode + 1, 256):
+        block = "".join(map(chr, range(start, start + 256)))
+        if block.lower() != block or block.upper() != block:  # few blocks have any
+            out += [c for c in block if c.lower() != c or c.upper() != c]
+    return "".join(out)
+
+
+@functools.lru_cache(maxsize=1024)
+def _any_case(op: Any, av: Any) -> tuple[tuple[int, int], ...]:
+    """The characters with a case that one token matches when case is ignored.
+
+    The rules have exceptions (``k`` also matches the Kelvin sign), so we ask
+    ``re``. Characters without a case match as usual.
+    """
+    av = list(av) if isinstance(av, tuple) else av
+    token = _P.SubPattern(_P.State(), [(op, av)])
+    found = _sre_compile.compile(token, re.IGNORECASE | re.UNICODE).findall(_cased())
+    return tuple(_merged((ord(c), ord(c)) for c in found))
+
+
 def _char_class(op: Any, av: Any, flags: int) -> tuple[bool, list[tuple[int, int]], bool] | None:
     """One character position as (negate, ranges, also_matches_\\s), or None."""
+    cc = _exact_class(op, av, flags)
+    if cc is None or not flags & re.IGNORECASE or op is _P.ANY:
+        return cc
+    negate, ranges, space = cc
+    # Look up what the class matches before it is negated.
+    if op is _P.NOT_LITERAL:
+        op = _P.LITERAL
+    elif op is _P.IN:
+        av = tuple(av[1:] if negate else av)
+    return negate, _merged([*ranges, *_any_case(op, av)]), space
+
+
+def _exact_class(op: Any, av: Any, flags: int) -> tuple[bool, list[tuple[int, int]], bool] | None:
     if op is _P.LITERAL:
         return False, [(av, av)], False
     if op is _P.NOT_LITERAL:
@@ -130,7 +169,7 @@ def _nodes(tokens: Any, flags: int) -> list[tuple] | None:
         elif op is _P.SUBPATTERN:
             group, add_flags, del_flags, sub = av
             # A capturing group would add items to LangChain's re.split output.
-            if group is not None or (add_flags | del_flags) & (re.IGNORECASE | re.ASCII):
+            if group is not None or (add_flags | del_flags) & re.ASCII:
                 # (?a:...) too: in CPython (?a:\D) and (?a:\D+) disagree on
                 # which characters are digits.
                 return None
@@ -272,11 +311,11 @@ def _compile_separator(pattern: str) -> _Compiled | None:
     (Markdown's ``\n#{1,6} ``, RST's ``\n=+\n``), ``\s``, non-capturing
     alternation, lookaheads and lookbehinds (VB6's ``\n(?!End\s)(?:Public|...)\s+?Sub\s+``),
     and the ``$`` anchor (LaTeX). ``\w``, ``\d``, ``\b``, ``^`` and the scoped flags
-    ``(?m:...)`` and ``(?s:...)`` work too, and so do most repeated groups, such as
+    ``(?m:...)``, ``(?s:...)`` and ``(?i:...)`` work too, and so do most repeated groups, such as
     ``(?:\r?\n){2,}`` (see ``_one_way``). The C++ side matches those with a
     backtracking matcher that tries options in the same order as ``re``, so it
     finds the same matches. We ask Python's own regex parser, so anything else
-    (capturing groups, ``\B``, ``(?i:...)``, ``(?a:...)``, repeated groups that can match
+    (capturing groups, ``\B``, ``(?a:...)``, repeated groups that can match
     the same text in two ways, patterns that match "" in some places and text in others) returns None and that
     splitter stays on LangChain's code.
     """
